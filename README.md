@@ -75,6 +75,8 @@ For a single-drone experiment with randomized starts, a learned hover controller
 and a paired comparison with the stock PID, see the [hover benchmark](experiments/hover/README.md).
 The [advanced experiments](experiments/advanced/README.md) cover circle and figure-eight tracking,
 reward ablations, and a two-agent hover formation with a minimum separation.
+The [robust hover experiment](experiments/robust_hover/README.md) compares nominal and randomized
+training under changes in mass, inertia, and wind force.
 
 ### Multi-agent RL with PettingZoo
 
