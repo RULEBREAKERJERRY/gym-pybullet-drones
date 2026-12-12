@@ -71,6 +71,9 @@ LATEST_MODEL=$(ls -t results | head -n 1) && python play.py --multiagent true --
 
 <img src="gym_pybullet_drones/assets/rl.gif" alt="rl example" width="375"> <img src="gym_pybullet_drones/assets/marl.gif" alt="marl example" width="375">
 
+For a single-drone experiment with randomized starts, a learned hover controller,
+and a paired comparison with the stock PID, see the [hover benchmark](experiments/hover/README.md).
+
 ### Multi-agent RL with PettingZoo
 
 `PettingZooWrapper` exposes any multi-drone aviary through [PettingZoo](https://pettingzoo.farama.org)'s Parallel API, with one agent per drone (`drone_0`, `drone_1`, ...). That makes it usable with MARL libraries built on PettingZoo.
