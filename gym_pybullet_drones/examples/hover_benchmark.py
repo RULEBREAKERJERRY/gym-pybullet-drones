@@ -92,14 +92,16 @@ def identify(env, rng, count):
     return np.array(inputs), np.array(changes)
 
 
-def fit_gain(inputs, changes):
+def fit_gain(inputs, changes, state_weights=None, effort_weight=10.):
     # Regress delta-x, so the known identity part of a discrete transition is exact.
     model = np.linalg.lstsq(inputs, changes, rcond=None)[0].T
     a = np.eye(12) + model[:, :12]
     b = model[:, 12:]
     # Quadratic hover error plus a control-effort regularizer for the LQR design.
-    q = np.diag([1.] * 3 + [ATTITUDE_WEIGHT] * 3 + [0.] * 6)
-    r = np.eye(4) * 10.
+    if state_weights is None:
+        state_weights = [1.] * 3 + [ATTITUDE_WEIGHT] * 3 + [0.] * 6
+    q = np.diag(state_weights)
+    r = np.eye(4) * effort_weight
     value = solve_discrete_are(a, b, q, r)
     return np.linalg.solve(r + b.T @ value @ b, b.T @ value @ a)
 

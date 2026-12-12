@@ -73,6 +73,8 @@ LATEST_MODEL=$(ls -t results | head -n 1) && python play.py --multiagent true --
 
 For a single-drone experiment with randomized starts, a learned hover controller,
 and a paired comparison with the stock PID, see the [hover benchmark](experiments/hover/README.md).
+The [advanced experiments](experiments/advanced/README.md) cover circle and figure-eight tracking,
+reward ablations, and a two-agent hover formation with a minimum separation.
 
 ### Multi-agent RL with PettingZoo
 
