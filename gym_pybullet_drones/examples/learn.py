@@ -105,7 +105,7 @@ def run(multiagent=DEFAULT_MA, output_folder=DEFAULT_OUTPUT_FOLDER, gui=DEFAULT_
         print("Data from evaluations.npz")
         for j in range(timesteps.shape[0]):
             print(f"{timesteps[j]},{results[j]}")
-        if local:
+        if local and plot:
             plt.plot(timesteps, results, marker='o', linestyle='-', markersize=4)
             plt.xlabel('Training Steps')
             plt.ylabel('Episode Reward')
@@ -187,8 +187,8 @@ def run(multiagent=DEFAULT_MA, output_folder=DEFAULT_OUTPUT_FOLDER, gui=DEFAULT_
         test_env.render()
         print(terminated)
         sync(i, start, test_env.CTRL_TIMESTEP)
-        if terminated:
-            obs = test_env.reset(seed=42, options={})
+        if terminated or truncated:
+            obs, info = test_env.reset(seed=42, options={})
     test_env.close()
 
     if plot and DEFAULT_OBS == ObservationType.KIN:

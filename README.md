@@ -71,6 +71,12 @@ LATEST_MODEL=$(ls -t results | head -n 1) && python play.py --multiagent true --
 
 <img src="gym_pybullet_drones/assets/rl.gif" alt="rl example" width="375"> <img src="gym_pybullet_drones/assets/marl.gif" alt="marl example" width="375">
 
+### Course PPO hover baseline
+
+The course single-drone hover project includes a reproducible CPU PPO baseline,
+a paired PID comparison, and a local evaluation protocol. See the
+[experiment record](docs/ppo_hover_baseline.md) for the training and evaluation commands.
+
 ### Run all tests
 
 ```sh

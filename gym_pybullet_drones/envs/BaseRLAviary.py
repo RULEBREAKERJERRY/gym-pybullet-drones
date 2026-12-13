@@ -338,6 +338,9 @@ class BaseRLAviary(BaseAviary):
             for i in range(self.ACTION_BUFFER_SIZE):
                 kin = np.hstack([kin, np.array([self.action_buffer[i][j, :] for j in range(self.NUM_DRONES)])])
 
+            # Action history can be float64; preserve the declared observation dtype.
+            kin = kin.astype(np.float32, copy=False)
+
             if self.OBS_TYPE == ObservationType.KIN: return kin
 
         if self.OBS_TYPE == ObservationType.ALL:
