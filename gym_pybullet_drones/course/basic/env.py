@@ -1,4 +1,5 @@
 """Single-drone, four-motor hover task for the course baseline."""
+
 import gymnasium as gym
 import numpy as np
 import pybullet as p
@@ -18,12 +19,14 @@ class CourseHover(HoverAviary):
     INITIAL_ANGULAR_VELOCITY = 0.20
     # Rows correspond to the four CF2X motors. Columns are collective,
     # roll, pitch and yaw; values are fractional changes to hover RPM.
-    MIXER = np.array([
-        [0.15, -0.015, -0.015, -0.04],
-        [0.15, -0.015, +0.015, +0.04],
-        [0.15, +0.015, +0.015, -0.04],
-        [0.15, +0.015, -0.015, +0.04],
-    ])
+    MIXER = np.array(
+        [
+            [0.15, -0.015, -0.015, -0.04],
+            [0.15, -0.015, +0.015, +0.04],
+            [0.15, +0.015, +0.015, -0.04],
+            [0.15, +0.015, -0.015, +0.04],
+        ]
+    )
 
     def __init__(self, action_layout="motor"):
         self.action_layout = action_layout
@@ -36,10 +39,14 @@ class CourseHover(HoverAviary):
         return gym.spaces.Box(-np.inf, np.inf, shape=(12,), dtype=np.float32)
 
     def _computeObs(self):
-        return np.concatenate((
-            self.pos[0] - self.TARGET_POS, self.rpy[0],
-            self.vel[0], self.ang_v[0],
-        )).astype(np.float32)
+        return np.concatenate(
+            (
+                self.pos[0] - self.TARGET_POS,
+                self.rpy[0],
+                self.vel[0],
+                self.ang_v[0],
+            )
+        ).astype(np.float32)
 
     def _preprocessAction(self, action):
         action = np.clip(action, -1, 1)
@@ -58,20 +65,29 @@ class CourseHover(HoverAviary):
 
     def reset(self, *, seed=None, options=None):
         gym.Env.reset(self, seed=seed)
-        self.INIT_XYZS = (self.TARGET_POS + self.np_random.uniform(
-            -self.INITIAL_POSITION, self.INITIAL_POSITION,
-        )).reshape(1, 3)
+        self.INIT_XYZS = (
+            self.TARGET_POS
+            + self.np_random.uniform(
+                -self.INITIAL_POSITION,
+                self.INITIAL_POSITION,
+            )
+        ).reshape(1, 3)
         self.INIT_RPYS = self.np_random.uniform(
-            -self.INITIAL_ANGLES, self.INITIAL_ANGLES,
+            -self.INITIAL_ANGLES,
+            self.INITIAL_ANGLES,
         ).reshape(1, 3)
         _, info = super().reset(options=options)
         p.resetBaseVelocity(
             int(self.DRONE_IDS[0]),
             linearVelocity=self.np_random.uniform(
-                -self.INITIAL_VELOCITY, self.INITIAL_VELOCITY, size=3,
+                -self.INITIAL_VELOCITY,
+                self.INITIAL_VELOCITY,
+                size=3,
             ),
             angularVelocity=self.np_random.uniform(
-                -self.INITIAL_ANGULAR_VELOCITY, self.INITIAL_ANGULAR_VELOCITY, size=3,
+                -self.INITIAL_ANGULAR_VELOCITY,
+                self.INITIAL_ANGULAR_VELOCITY,
+                size=3,
             ),
             physicsClientId=self.CLIENT,
         )
@@ -97,9 +113,14 @@ class CourseHover(HoverAviary):
 
     def _computeReward(self):
         pos, angles, velocity, rates = self._computeObs().reshape(4, 3)
-        return float(1 - 5 * (pos @ pos) - 0.2 * (velocity @ velocity)
-                     - 0.5 * (angles @ angles) - 0.02 * (rates @ rates)
-                     - 10 * self._computeTerminated())
+        return float(
+            1
+            - 5 * (pos @ pos)
+            - 0.2 * (velocity @ velocity)
+            - 0.5 * (angles @ angles)
+            - 0.02 * (rates @ rates)
+            - 10 * self._computeTerminated()
+        )
 
     def _computeInfo(self):
         return {}
@@ -118,7 +139,9 @@ class PIDPolicy:
     def predict(self, obs, deterministic=True):
         state = self.env._getDroneStateVector(0)
         rpm, _, _ = self.controller.computeControlFromState(
-            self.env.CTRL_TIMESTEP, state, target_pos=self.env.TARGET_POS,
+            self.env.CTRL_TIMESTEP,
+            state,
+            target_pos=self.env.TARGET_POS,
         )
         action = (rpm / self.env.HOVER_RPM - 1) / self.env.RPM_RANGE
         return np.clip(action, -1, 1).astype(np.float32), None
