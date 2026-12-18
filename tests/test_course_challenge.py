@@ -1,0 +1,69 @@
+"""Check the actual force, mass and pairing, not just the sampled ranges."""
+import numpy as np
+import pybullet as p
+import pytest
+
+from gym_pybullet_drones.course.basic.env import CourseHover
+from gym_pybullet_drones.course.challenge.env import SCENARIOS, RobustHover
+
+
+def test_no_domain_shift_matches_hover():
+    old = CourseHover(reward_group="A")
+    new = RobustHover()
+    try:
+        np.testing.assert_array_equal(old.reset(seed=11)[0], new.reset(seed=11)[0])
+        for _ in range(10):
+            a = old.step(np.zeros(4))
+            b = new.step(np.zeros(4))
+            np.testing.assert_array_equal(a[0], b[0])
+            assert a[1:] == b[1:]
+    finally:
+        new.close()
+        old.close()
+
+
+def test_domain_pairing():
+    env = RobustHover()
+    try:
+        params = {}
+        for d in SCENARIOS:
+            env.domain = d
+            obs, _ = env.reset(seed=2000)
+            if d == "clean":
+                start = obs
+            np.testing.assert_array_equal(obs, start)
+            params[d] = env.conditions
+        assert params["wind"]["wind_n"] == params["joint"]["wind_n"]
+        assert params["mass"]["mass_kg"] == params["joint"]["mass_kg"]
+        assert params["mass"]["wind_n"] == 0
+        assert params["wind"]["mass_kg"] == env.M
+        assert .1 < abs(params["stress"]["mass_kg"]/env.M-1) <= .2
+        assert .012 < params["stress"]["wind_n"] <= .024
+        env.reset()
+        assert env.conditions != params["stress"]
+        env.reset(seed=2000)
+        assert env.conditions == params["stress"]
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("domain", ["wind", "mass", "joint", "stress"])
+def test_real_dynamics_at_hover_rpm(domain):
+    env = RobustHover(domain)
+    try:
+        env.reset(seed=23)
+        body = int(env.DRONE_IDS[0])
+        # Match the analytic impulse equation in this isolated test only.
+        p.changeDynamics(body, -1, linearDamping=0, angularDamping=0, physicsClientId=env.CLIENT)
+        p.resetBasePositionAndOrientation(body, [0,0,1], [0,0,0,1], physicsClientId=env.CLIENT)
+        p.resetBaseVelocity(body, [0,0,0], [0,0,0], physicsClientId=env.CLIENT)
+        env.step(np.zeros(4))
+        assert env.tick == 8
+        mass = p.getDynamicsInfo(body, -1, physicsClientId=env.CLIENT)[0]
+        expected = np.array([0., 0., env.G*(env.M/mass-1)*env.CTRL_TIMESTEP])
+        if env.wind_n:
+            expected += np.sum(env.forces[:8], axis=0)/(mass*env.PYB_FREQ)
+        np.testing.assert_allclose(env.vel[0], expected, atol=1e-8)
+        np.testing.assert_allclose(env.ang_v[0], np.zeros(3), atol=1e-8)
+    finally:
+        env.close()

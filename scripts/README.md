@@ -9,7 +9,7 @@
 | [advanced/plot.py](advanced/plot.py) | 绘制实际轨迹、误差变化、奖励消融和验证曲线，默认 `--experiment tracking` |
 | [plotting.py](plotting.py) | 两个任务共用的字体、颜色、双栏布局和图片导出工具 |
 
-[challenge/](challenge/) 预留挑战任务，各级 `__init__.py` 标记 Python 包。
+[challenge/](challenge/) 负责悬停域随机化，独立入口见下方挑战任务。
 
 ## 只用已有结果重新画图
 
@@ -84,3 +84,29 @@ python -m gym_pybullet_drones.course.advanced.compare --experiment tracking --ou
 | [run_bc_ablation.sh](run_bc_ablation.sh) | BC 消融 · `bash scripts/run_bc_ablation.sh results/bc_2x2` |
 | [run_lr_stability.sh](run_lr_stability.sh) | 学习率微调 · `bash scripts/run_lr_stability.sh results/bc_2x2/D results/lr_repeat` |
 | [run_tracking.sh](run_tracking.sh) | 轨迹跟踪 · `bash scripts/run_tracking.sh results/tracking_repeat results/bc_2x2/D` |
+
+## 悬停 BC 联合搜索、步数对比和奖励消融
+
+```bash
+python -m scripts.basic.study --source results/ppo_lr_20261217/baseline --output results/hover_bc_repeat --jobs 6
+python -m scripts.basic.study_results --output results/hover_bc_repeat
+```
+
+第一条命令要求新目录，依次训练、选参、评测、统计并绘图。第二条仅复核、统计和重画，加入 `--evaluate --jobs 6` 可重测已保存的模型。也可以把来源换成归档中的 `baseline`。需在仓库根目录运行，依赖与学习率实验一致。
+
+1. 用 D 组原悬停奖励搜索学习率 3e-6、1e-5、3e-5 和初始 log_std −2.5、−3.5、−4.5 的全部组合。每个组合在 11、23、37 三个训练种子上分别运行 131,072 步，每 16,384 步验证一次。先为每个种子选模，再按平均验证成功率降序、稳态 XYZ MAE 升序选择一组超参数。测试集不参与选择。
+2. 用选定的固定参数从 BC 起点分别训练四组奖励，各 262,144 步。第 131,072 步冻结当时的最佳和终点模型，训练不中断。验证 D 组前半程与独立短训练一致。
+3. 用相同的 100 个初值评测三个 BC、每个奖励组的两个预算和两种选模方式。测试回报统一用 D 组，训练回报不作跨组对比。每个预算内的最优检查点排除第 0 步。
+
+`grid.csv` 为验证集选参结果，`grid_by_seed.csv` 为各种子的验证指标，`selection.json` 为入选参数。测试汇总见 `summary.csv`，独立种子的步数和误差见 `by_seed.csv`，配对差值见 `effects.csv`。图表为 grid、rewards 和 curves，各含 PNG 和 SVG。
+
+## 挑战任务 · 风扰与质量域随机化
+
+从三个悬停奖励 A 组的最佳检查点重跑，需要新输出目录。原始目录或归档里的 source 都可作为来源，需含 seed_11、seed_23、seed_37 下的 config.json、best_validation.json、best_model.zip。
+
+```bash
+python -m scripts.challenge.run --source results/hover_bc_search/rewards/A/1e-5 --output results/hover_dr_repeat --jobs 6
+python -m scripts.challenge.run --stage report --output results/hover_dr
+```
+
+第一条依次训练、评测、统计和绘图。第二条仅在已有结果上检查配对并重做报告数据和图表。可用 `--stage train` 仅训练，随后用 `--stage evaluate` 重测并更新评测文件。只重画图请用 `python -m scripts.challenge.plot --output results/hover_dr`。输出包括 overview、paired、learning、sensitivity、stress 的 PNG 和 SVG。中文字体沿用公共绘图配置。

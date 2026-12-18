@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -89,10 +90,11 @@ def load_bc(source, seed, **kwargs):
 class Validation(BaseCallback):
     """Minimize the task's lexicographic key, excluding the step-zero control."""
 
-    def __init__(self, output, interval, measure, rank, diagnostics):
+    def __init__(self, output, interval, measure, rank, diagnostics, midpoint=None):
         super().__init__()
         self.output, self.interval = output, interval
         self.measure, self.rank = measure, rank
+        self.midpoint = midpoint
         self.best = None
         self.history = []
         self.updates = [] if diagnostics else None
@@ -134,6 +136,10 @@ class Validation(BaseCallback):
             self.best = key
             self.model.save(self.output / "best_model")
             (self.output / "best_validation.json").write_text(json.dumps(entry, indent=2) + "\n")
+        if self.num_timesteps == self.midpoint:
+            self.model.save(self.output / "half_final_model")
+            shutil.copyfile(self.output / "best_model.zip", self.output / "half_best_model.zip")
+            shutil.copyfile(self.output / "best_validation.json", self.output / "half_best_validation.json")
         for name, value in metrics.items():
             self.logger.record("validation/" + name, value)
         self.logger.dump(self.num_timesteps)
@@ -143,7 +149,8 @@ class Validation(BaseCallback):
 
 def fit(model, output, config, measure, rank, *, diagnostics=False):
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
-    callback = Validation(output, config["eval_every"], measure, rank, diagnostics)
+    midpoint = config["steps"] // 2 if config.get("save_half") else None
+    callback = Validation(output, config["eval_every"], measure, rank, diagnostics, midpoint)
     start = time.perf_counter()
     model.learn(config["steps"], callback=callback, log_interval=8)
     timing = {"seconds": time.perf_counter() - start, "completed_steps": model.num_timesteps}

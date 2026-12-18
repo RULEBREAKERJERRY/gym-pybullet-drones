@@ -1,6 +1,6 @@
 # 无人机课程任务
 
-`basic` 负责悬停，`advanced` 负责圆形和 8 字轨迹跟踪。两个任务都用 `env → train → evaluate → compare` 组织代码。**实验变体通过 argparse 选择**，例如同一个 `basic.train` 可用 `--experiment hover`、`bc` 或 `lr`。
+`basic` 负责悬停，`advanced` 负责圆形和 8 字轨迹跟踪。三个任务都用 `env → train → evaluate → compare` 组织代码。**实验变体通过 argparse 选择**，例如同一个 `basic.train` 可用 `--experiment hover`、`bc` 或 `lr`。
 
 从仓库根目录运行示例。已有完整结果、想批量训练或重新画图时，直接看 [scripts/README.md](../../scripts/README.md)。
 
@@ -15,7 +15,7 @@
 | 绘图 | [scripts/basic/plot.py](../../scripts/basic/plot.py) | [scripts/advanced/plot.py](../../scripts/advanced/plot.py) |
 | 仿真录像 | 暂无 | [advanced/video.py](advanced/video.py)　回放并核对轨迹，生成 MP4 |
 
-[common.py](common.py) 集中管理实验分组、种子、CSV、命令行选项和检查点评测流程。[training.py](training.py) 复用 PPO 配置、BC 模型检查、验证回调、选模和更新诊断。两个文件都供导入使用。各级 `__init__.py` 标记 Python 包。[challenge/](challenge/) 只预留目录。
+[common.py](common.py) 集中管理实验分组、种子、CSV、命令行选项和检查点评测流程。[training.py](training.py) 复用 PPO 配置、BC 模型检查、验证回调、选模和更新诊断。[challenge/](challenge/) 在悬停环境上实现风扰与质量随机化，采用单独的训练和评测入口。
 
 ## 准备与快速验证
 
@@ -142,3 +142,21 @@ python -m gym_pybullet_drones.course.advanced.video --output results/track_one
 python -m gym_pybullet_drones.course.advanced.compare --output results/tracking_repeat
 python -m scripts.advanced.plot --output results/tracking_repeat
 ```
+
+## 悬停奖励开关与训练中点
+
+`basic.train` 的 `--reward-group` 与 `--experiment bc` 的 `--group` 相互独立。A 组保留存活、位置和失败项，B 加入速度，C 加入姿态与角速度，D 保留全部悬停项。默认 D 与原实验一致。共享的是跟踪实验的开关，悬停的权重依次仍为 5、0.2、0.5、0.02。默认评测环境对所有模型统一按原 D 组计算回报。
+
+`--experiment lr` 可用 `--log-std-init` 重设载入的 BC 策略四个电机的对数标准差，默认 −3.5。可选 `--save-half` 要求训练中点是验证步，保存 half_best_model.zip、half_final_model.zip 和 half_best_validation.json。独立评测这两个模型时用 `--policy` 指向对应 ZIP。单次实验示例
+
+```bash
+python -m gym_pybullet_drones.course.basic.train --experiment lr --source results/ppo_lr_20261217/baseline --seed 11 --learning-rate 1e-5 --log-std-init -3.5 --reward-group A --steps 262144 --save-half --output results/hover_A
+```
+
+完整批量实验见 [scripts 说明](../../scripts/README.md)。
+
+## 挑战任务 · 风扰与质量不确定性
+
+[环境](challenge/env.py) 继承 CourseHover，固定悬停奖励 A、12 维观测和 4 维电机指令。clean、wind、mass、joint 对应训练时关闭随机化、只随机风力、只随机质量、同时随机两者。stress 只用于外推测试。仿真质量按回合改变，转动惯量与电机标定保持原值。每个物理子步在当前质心施加世界坐标系水平外力。用相同种子重置时，各场景共享起始状态，独立的扰动随机数流保持风力和质量参数配对。
+
+[训练](challenge/train.py) 从已有悬停策略的 best_model.zip 继续训练，保留 Adam 状态与已学习的动作标准差。每组均追加 131,072 步。四个域等权验证，先最大化成功率，再最小化稳态 XYZ MAE。[评测](challenge/evaluate.py) 同时评估 PID、原模型、四组微调策略，并保留逐步位置误差。[统计](challenge/compare.py) 核对模型与初始条件、重算稳态误差和成功率，输出跨种子汇总和配对效应。运行命令见 [scripts 说明](../../scripts/README.md)。

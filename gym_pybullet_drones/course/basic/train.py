@@ -10,7 +10,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.env_util import make_vec_env
 
-from ..common import BC_GROUPS, VALIDATION_SEEDS
+from ..common import BC_GROUPS, REWARDS, VALIDATION_SEEDS
 from ..training import WORKERS, fit, load_bc, train_parser, training_params
 from .env import CourseHover, PIDPolicy
 from .evaluate import evaluate, rank, summarize
@@ -75,13 +75,20 @@ def parse_args():
     parser.add_argument("--action-layout", choices=("motor", "mixed", "attitude"), default="motor")
     parser.add_argument("--pid-warm-start", action="store_true")
     parser.add_argument("--log-std-init", type=float)
+    parser.add_argument(
+        "--reward-group", choices=REWARDS, default="D",
+        help="A position, B +velocity, C +attitude/rates, D full",
+    )
+    parser.add_argument("--save-half", action="store_true", help="also save best and last at half budget")
     args = parser.parse_args()
     if (args.group is not None) != (args.experiment == "bc"):
         parser.error("--group is required for bc and only valid for bc")
     if (args.source is not None) != (args.experiment == "lr"):
         parser.error("--source is required for lr and only valid for lr")
-    if args.experiment != "hover" and (args.pid_warm_start or args.log_std_init is not None):
-        parser.error("bc and lr determine initialization from the group or source")
+    if args.experiment != "hover" and args.pid_warm_start:
+        parser.error("--pid-warm-start is only supported for hover")
+    if args.experiment == "bc" and args.log_std_init is not None:
+        parser.error("bc presets determine --log-std-init")
     if (args.pid_warm_start or args.experiment != "hover") and args.action_layout != "motor":
         parser.error("BC experiments require --action-layout motor")
     if args.experiment == "bc":
@@ -90,12 +97,16 @@ def parse_args():
     elif args.experiment == "lr":
         if args.learning_rate is None:
             parser.error("lr requires --learning-rate")
-        args.log_std_init, rate = -3.5, args.learning_rate
+        rate = args.learning_rate
+        if args.log_std_init is None:
+            args.log_std_init = -3.5
     else:
         rate = 1e-4 if args.pid_warm_start else 3e-4
         if args.log_std_init is None:
             args.log_std_init = -3.5 if args.pid_warm_start else -1.5
     params = training_params(parser, args, rate, args.log_std_init)
+    if args.save_half and args.steps % (2 * args.eval_every):
+        parser.error("--save-half needs a validation checkpoint at the midpoint")
     return args, params
 
 
@@ -116,6 +127,8 @@ def main():
         "n_envs": WORKERS,
         "torch_threads": 1,
         "action_layout": args.action_layout,
+        "reward_group": args.reward_group,
+        "save_half": args.save_half,
         "pid_warm_start": args.pid_warm_start or bool(args.source),
         "eval_every": args.eval_every,
         "validation_seeds": VALIDATION_SEEDS,
@@ -133,7 +146,7 @@ def main():
         },
         **params,
     }
-    env_kwargs = {"action_layout": args.action_layout}
+    env_kwargs = {"action_layout": args.action_layout, "reward_group": args.reward_group}
     env = CourseHover(**env_kwargs)
     vec = make_vec_env(CourseHover, n_envs=WORKERS, seed=args.seed, env_kwargs=env_kwargs)
     try:
@@ -149,6 +162,11 @@ def main():
                 verbose=0,
             )
             config.update(provenance)
+            # Changing policy_kwargs alone does not change a loaded Gaussian policy.
+            with torch.no_grad():
+                model.policy.log_std.fill_(args.log_std_init)
+            model.policy.log_std_init = args.log_std_init
+            model.policy_kwargs["log_std_init"] = args.log_std_init
             for group in model.policy.optimizer.param_groups:
                 group["lr"] = args.learning_rate
         else:
