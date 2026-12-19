@@ -8,7 +8,7 @@ from gym_pybullet_drones.course.challenge.env import SCENARIOS, RobustHover
 
 
 def test_no_domain_shift_matches_hover():
-    old = CourseHover(reward_group="A")
+    old = CourseHover()
     new = RobustHover()
     try:
         np.testing.assert_array_equal(old.reset(seed=11)[0], new.reset(seed=11)[0])
@@ -45,6 +45,19 @@ def test_domain_pairing():
         assert env.conditions == params["stress"]
     finally:
         env.close()
+
+
+def test_custom_disturbance_magnitudes():
+    base = RobustHover("joint")
+    custom = RobustHover("joint", wind_n=.006, mass_fraction=.04)
+    try:
+        for env in (base, custom):
+            env.reset(seed=11)
+        np.testing.assert_allclose(custom.forces, np.array(base.forces) / 2)
+        assert custom.mass_ratio - 1 == pytest.approx(.4 * (base.mass_ratio - 1))
+    finally:
+        custom.close()
+        base.close()
 
 
 @pytest.mark.parametrize("domain", ["wind", "mass", "joint", "stress"])

@@ -1,21 +1,25 @@
-"""Shared CPU PPO training and post-update validation for both tasks."""
+"""Shared CPU PPO training and post-update validation for all course tasks."""
 
+import argparse
 import hashlib
 import json
-import shutil
+import platform
 import time
-from pathlib import Path
+from importlib.metadata import version
 
 import numpy as np
 import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.env_checker import check_env
+from stable_baselines3.common.env_util import make_vec_env
 
-from .common import INTERVAL, STEPS, result_parser, write_rows
+from .common import (
+    ROLLOUT_STEPS, VALIDATION_SEEDS, WORKERS, training_options, validate_training, write_rows,
+)
 
-WORKERS = 4
 PPO_KWARGS = {
-    "n_steps": 512,
+    "n_steps": ROLLOUT_STEPS,
     "batch_size": 256,
     "n_epochs": 5,
     "learning_rate": 0.0003,
@@ -32,52 +36,40 @@ PPO_KWARGS = {
 }
 
 
-def train_parser(description, *, advanced=False):
-    parser = result_parser(
-        description, advanced=advanced, default=None if advanced else Path("results/ppo_hover")
-    )
+def parse_training(task, description, argv=None):
+    parser = argparse.ArgumentParser(description=description)
+    parser.set_defaults(task=task)
+    training_options(parser, task=task)
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--steps", type=int)
-    parser.add_argument("--eval-every", type=int)
-    parser.add_argument("--learning-rate", type=float)
-    parser.add_argument("--source", type=Path, help="parent of BC seed directories")
-    return parser
-
-
-def training_params(parser, args, rate, log_std):
-    hover = args.experiment == "hover"
-    if args.steps is None:
-        args.steps = 524288 if hover else STEPS
-    if args.eval_every is None:
-        args.eval_every = 32768 if hover else INTERVAL
-    rollout = WORKERS * PPO_KWARGS["n_steps"]
-    if any(n <= 0 or n % rollout for n in (args.steps, args.eval_every)):
-        parser.error(f"--steps and --eval-every must be positive multiples of {rollout}")
-    rate = args.learning_rate if args.learning_rate is not None else rate
-    if not np.isfinite(rate) or rate <= 0 or not np.isfinite(log_std):
-        parser.error("expected finite hyperparameters and a positive learning rate")
-    torch.set_num_threads(1)
-    return dict(
+    args = parser.parse_args(argv)
+    validate_training(parser, args)
+    if args.learning_rate is None:
+        args.learning_rate = 1e-5 if args.source else 3e-4
+    if args.log_std_init is None and task != "challenge":
+        args.log_std_init = -3.5 if args.source or args.bc else -1.5
+    params = dict(
         PPO_KWARGS,
-        learning_rate=rate,
-        policy_kwargs=dict(PPO_KWARGS["policy_kwargs"], log_std_init=log_std),
+        learning_rate=args.learning_rate,
+        policy_kwargs=dict(PPO_KWARGS["policy_kwargs"], log_std_init=args.log_std_init),
     )
+    return args, params
 
 
-def load_bc(source, seed, **kwargs):
+def load_bc(source, seed):
     """Verify the pre-PPO hover checkpoint and return it with its provenance."""
     folder = source / f"seed_{seed}"
     path = folder / "initial_model.zip"
     config = json.loads((folder / "config.json").read_text())
-    if not config["pid_warm_start"] or config["seed"] != seed or config["action_layout"] != "motor":
+    if config.get("task", "hover") != "hover" or config["steps"] != 0 or config["seed"] != seed or config["action_layout"] != "motor":
         raise ValueError(f"Expected the motor BC baseline for seed {seed}")
-    model = PPO.load(path, device="cpu", **kwargs)
+    model = PPO.load(path, device="cpu")
     if (
         model.seed != seed
         or model.num_timesteps
         or model.observation_space.shape != (12,)
         or model.policy.optimizer.state
-        or not torch.all(model.policy.log_std == -3.5)
+        or not torch.isfinite(model.policy.log_std).all()
+        or not torch.all(model.policy.log_std == config["policy_kwargs"]["log_std_init"])
         or (model.n_steps, model.batch_size, model.n_epochs) != (512, 256, 5)
     ):
         raise ValueError(f"Unexpected initial state: {path}")
@@ -90,11 +82,10 @@ def load_bc(source, seed, **kwargs):
 class Validation(BaseCallback):
     """Minimize the task's lexicographic key, excluding the step-zero control."""
 
-    def __init__(self, output, interval, measure, rank, diagnostics, midpoint=None):
+    def __init__(self, output, interval, measure, rank, diagnostics):
         super().__init__()
         self.output, self.interval = output, interval
         self.measure, self.rank = measure, rank
-        self.midpoint = midpoint
         self.best = None
         self.history = []
         self.updates = [] if diagnostics else None
@@ -136,10 +127,6 @@ class Validation(BaseCallback):
             self.best = key
             self.model.save(self.output / "best_model")
             (self.output / "best_validation.json").write_text(json.dumps(entry, indent=2) + "\n")
-        if self.num_timesteps == self.midpoint:
-            self.model.save(self.output / "half_final_model")
-            shutil.copyfile(self.output / "best_model.zip", self.output / "half_best_model.zip")
-            shutil.copyfile(self.output / "best_validation.json", self.output / "half_best_validation.json")
         for name, value in metrics.items():
             self.logger.record("validation/" + name, value)
         self.logger.dump(self.num_timesteps)
@@ -149,10 +136,64 @@ class Validation(BaseCallback):
 
 def fit(model, output, config, measure, rank, *, diagnostics=False):
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
-    midpoint = config["steps"] // 2 if config.get("save_half") else None
-    callback = Validation(output, config["eval_every"], measure, rank, diagnostics, midpoint)
+    callback = Validation(output, config["eval_every"], measure, rank, diagnostics)
     start = time.perf_counter()
     model.learn(config["steps"], callback=callback, log_interval=8)
     timing = {"seconds": time.perf_counter() - start, "completed_steps": model.num_timesteps}
     model.save(output / "final_model")
     (output / "runtime.json").write_text(json.dumps(timing, indent=2) + "\n")
+
+
+def train(args, params, env_class, measure, rank, initialize=None, *, resume=None, env_options=None):
+    """Create one seed directory, initialize the policy and run the shared PPO loop."""
+    torch.set_num_threads(1)
+    output = args.output / f"seed_{args.seed}"
+    if output.exists():
+        raise FileExistsError(f"Choose a new output directory: {output}")
+    config = dict(
+        task=args.task, algorithm="SB3 PPO", policy="MlpPolicy", device="cpu",
+        seed=args.seed, steps=args.steps or 0, eval_every=args.eval_every,
+        validation_seeds=VALIDATION_SEEDS, n_envs=WORKERS, torch_threads=1,
+        action_layout=args.action_layout, bc=args.bc,
+        velocity_scale=args.velocity_scale, attitude_scale=args.attitude_scale,
+        python=platform.python_version(), platform=platform.platform(),
+        versions={name: version(name) for name in
+                  ("numpy", "torch", "gymnasium", "pybullet", "stable-baselines3")},
+        **params,
+    )
+    options = dict(velocity_scale=args.velocity_scale, attitude_scale=args.attitude_scale)
+    if args.task == "hover":
+        options["action_layout"] = args.action_layout
+    # Keep validation conditions identical across disturbance ablations.
+    env = env_class(**options)
+    vec = make_vec_env(env_class, n_envs=WORKERS, seed=args.seed, env_kwargs={**options, **(env_options or {})})
+    try:
+        check_env(env)
+        logs = str(output / "tensorboard")
+        source = None
+        if resume is not None:
+            model = resume(args, vec, logs, config)
+        else:
+            if args.source:
+                source, provenance = load_bc(args.source, args.seed)
+                config.update(provenance)
+            model = PPO("MlpPolicy", vec, seed=args.seed, device="cpu", tensorboard_log=logs, **params)
+        output.mkdir(parents=True, exist_ok=False)
+        if initialize is not None:
+            initialize(model, source, env, args, output)
+        if args.source and args.log_std_init is not None:
+            with torch.no_grad():
+                model.policy.log_std.fill_(args.log_std_init)
+            model.policy_kwargs["log_std_init"] = args.log_std_init
+            model.policy.log_std_init = args.log_std_init
+        if resume is not None:
+            config["initial_log_std"] = model.policy.log_std.detach().tolist()
+        if args.bc:
+            model.save(output / "initial_model")
+            (output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+        else:
+            fit(model, output, config, lambda policy: measure(policy, env, VALIDATION_SEEDS),
+                rank, diagnostics=bool(args.source))
+    finally:
+        vec.close()
+        env.close()

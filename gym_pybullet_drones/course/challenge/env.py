@@ -3,11 +3,9 @@ import numpy as np
 import pybullet as p
 
 from ..basic.env import CourseHover
+from ..common import DOMAINS, MASS_SPAN, WIND_N
 
-DOMAINS = ("clean", "wind", "mass", "joint")
 SCENARIOS = (*DOMAINS, "stress")
-MASS_SPAN = 0.10
-WIND_N = 0.012
 GUST = 0.35
 FREQ_HZ = (0.5, 1.0)
 
@@ -15,11 +13,18 @@ FREQ_HZ = (0.5, 1.0)
 class RobustHover(CourseHover):
     """Keep nominal motor calibration and 12 observations for every domain."""
 
-    def __init__(self, domain="clean"):
+    def __init__(self, domain="clean", *, wind_n=WIND_N, mass_fraction=MASS_SPAN,
+                 velocity_scale=1.0, attitude_scale=1.0):
         if domain not in SCENARIOS:
             raise ValueError(domain)
+        if not np.isfinite(wind_n) or wind_n < 0 or not 0 <= mass_fraction < 1:
+            raise ValueError("Invalid wind or mass range")
+        if domain == "stress" and mass_fraction >= 0.5:
+            raise ValueError("Stress testing doubles the mass range and requires mass_fraction < 0.5")
+        self.max_wind_n = wind_n
+        self.mass_fraction = mass_fraction
         self.domain = domain
-        super().__init__(reward_group="A")
+        super().__init__(velocity_scale=velocity_scale, attitude_scale=attitude_scale)
         self.times = np.arange(self.PYB_FREQ * self.EPISODE_LEN_SEC) / self.PYB_FREQ
 
     def reset(self, *, seed=None, options=None):
@@ -36,8 +41,8 @@ class RobustHover(CourseHover):
         if self.domain == "stress":
             offset += 1 if offset >= 0 else -1
             force += 1
-        self.mass_ratio = 1 + (MASS_SPAN*offset if self.domain in ("mass", "joint", "stress") else 0)
-        self.wind_n = WIND_N*force if self.domain in ("wind", "joint", "stress") else 0.
+        self.mass_ratio = 1 + (self.mass_fraction*offset if self.domain in ("mass", "joint", "stress") else 0)
+        self.wind_n = self.max_wind_n*force if self.domain in ("wind", "joint", "stress") else 0.
         body = int(self.DRONE_IDS[0])
         nominal = p.getDynamicsInfo(body, -1, physicsClientId=self.CLIENT)
         if self.mass_ratio != 1:

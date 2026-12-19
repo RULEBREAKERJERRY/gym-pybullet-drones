@@ -34,7 +34,7 @@ def test_tracking_clock(path):
             assert env.index == (start + step) % 240
             assert bool(truncated) == (step == 240)
             np.testing.assert_allclose(obs[:3], env.pos[0] - env.target[:3], atol=1e-6)
-            assert reward == tracking_reward(obs, "D", failed)
+            assert reward == tracking_reward(obs, failed)
             if failed:
                 break
         # Replay a full period with closed-loop control even if open loop terminated.
@@ -53,7 +53,8 @@ def test_tracking_clock(path):
 
 def test_reward_terms():
     obs = np.ones(15)
-    assert tracking_reward(obs, "A", False) == -29
-    assert tracking_reward(obs, "B", False) == -32
-    assert tracking_reward(obs, "C", False) == pytest.approx(-35.15)
-    assert tracking_reward(obs, "D", True) == pytest.approx(-48.15)
+    assert tracking_reward(obs, False, velocity_scale=0, attitude_scale=0) == -29
+    assert tracking_reward(obs, False, attitude_scale=0) == -32
+    assert tracking_reward(obs, False, velocity_scale=0) == pytest.approx(-35.15)
+    assert tracking_reward(obs, True) == pytest.approx(-48.15)
+    assert tracking_reward(obs, False, velocity_scale=0.5, attitude_scale=2) == pytest.approx(-42.8)

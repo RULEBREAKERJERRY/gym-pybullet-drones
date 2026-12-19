@@ -2,45 +2,55 @@
 import argparse
 from collections import Counter
 import hashlib
-from itertools import product
+import io
 import json
+from zipfile import ZipFile
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from ..basic.compare import read_json, weights
 from ..basic.evaluate import rank
-from ..common import INTERVAL, SEEDS, STEPS, TEST, read_rows, validation_steps, write_rows
-from .env import DOMAINS, SCENARIOS
-from .evaluate import METHODS, cases
+from ..common import SEEDS, TEST, read_rows, validation_steps, write_rows
+from .env import SCENARIOS
+from .evaluate import cases, policy_folder, training_domain
 
 FIELDS = ("xyz_cm", "xy_cm", "z_cm", "success_pct", "failure_pct", "p95_cm", "mean_return")
 
 
-def check_training(root):
+def read_json(path):
+    return json.loads(path.read_text())
+
+
+def weights(path):
+    with ZipFile(path) as archive:
+        return torch.load(io.BytesIO(archive.read("policy.pth")), map_location="cpu", weights_only=True)
+
+
+def check_training(root, domain):
     validation, steps = [], {}
     for seed in SEEDS:
         reference = root/"source"/f"seed_{seed}"/"best_model.zip"
         original = weights(reference)
-        first = None
-        for domain in DOMAINS:
-            run = root/domain/f"seed_{seed}"
-            cfg = read_json(run/"config.json")
-            assert cfg["domain"] == domain and cfg["seed"] == seed
-            assert cfg["source_sha256"] == hashlib.sha256(reference.read_bytes()).hexdigest()
-            assert read_json(run/"runtime.json")["completed_steps"] == STEPS
-            initial = weights(run/"initial_model.zip")
-            assert all(torch.equal(initial[k], v) for k,v in original.items())
-            rows = read_rows(run/"validation.csv")
-            assert [int(r["steps"]) for r in rows] == validation_steps(STEPS, INTERVAL)
-            if first is None:
-                first = rows[0]
-            assert first == rows[0]
-            best = min(rows[1:], key=rank)
-            steps[domain,seed] = int(best["steps"])
-            assert steps[domain,seed] == read_json(run/"best_validation.json")["steps"]
-            validation.extend(dict(method=domain, seed=seed, **r) for r in rows)
+        run = root / f"seed_{seed}"
+        cfg = read_json(run/"config.json")
+        assert cfg["domain"] == domain and cfg["seed"] == seed
+        assert cfg["source_sha256"] == hashlib.sha256(reference.read_bytes()).hexdigest()
+        budget = cfg["steps"]
+        assert read_json(run/"runtime.json")["completed_steps"] == budget
+        steps[domain, seed, "final"] = budget
+        initial = weights(run/"initial_model.zip")
+        expected = original.copy()
+        std = cfg.get("policy_kwargs", {}).get("log_std_init")
+        if std is not None:
+            expected["log_std"] = torch.full_like(expected["log_std"], std)
+        assert all(torch.equal(initial[k], v) for k, v in expected.items())
+        rows = read_rows(run/"validation.csv")
+        assert [int(r["steps"]) for r in rows] == validation_steps(budget, cfg["eval_every"])
+        best = min(rows[1:], key=rank)
+        steps[domain, seed, "best"] = int(best["steps"])
+        assert steps[domain, seed, "best"] == read_json(run/"best_validation.json")["steps"]
+        validation.extend(dict(method=domain, seed=seed, **r) for r in rows)
     write_rows(root/"validation.csv", validation)
     return steps
 
@@ -77,46 +87,35 @@ def scores(rows):
 
 
 def compare(root):
-    steps = check_training(root)
-    paired, by_seed, episodes, summary, effects = {}, [], [], [], []
-    for method, seed, stage, scenario in cases():
-        folder = root/method/f"seed_{seed}"/f"test_{stage}"
+    domain = training_domain(root)
+    methods = ("pid", "source", domain)
+    steps = check_training(root, domain)
+    paired, by_seed, episodes, summary = {}, [], [], []
+    for method, seed, stage, scenario in cases(domain):
+        folder = policy_folder(root, domain, method, seed) / f"test_{stage}"
         rows = read_rows(folder/f"{scenario}.csv")
         data = np.load(folder/f"{scenario}.npz")
         check_pairing(rows, data["errors"], data["initial"], scenario, paired)
-        tick = STEPS if stage == "final" else steps.get((method,seed),0)
+        tick = steps.get((method, seed, stage), 0)
         by_seed.append(dict(method=method, seed=seed, stage=stage, scenario=scenario, extra_steps=tick,
                             **scores(rows)))
         episodes.extend(rows)
-    for stage, scenarios, methods in [("best", SCENARIOS, METHODS), ("final", ("joint",), DOMAINS)]:
+    for stage, scenarios, policies in [("best", SCENARIOS, methods), ("final", ("joint",), (domain,))]:
         for scenario in scenarios:
-            blocks = {}
-            for method in methods:
+            for method in policies:
                 key = dict(method=method, stage=stage, scenario=scenario)
                 block = [r for r in by_seed if all(r[k]==v for k,v in key.items())]
                 assert [r["seed"] for r in block] == ([0] if method=="pid" else list(SEEDS))
                 row = dict(**key, models=len(block))
-                blocks[method] = {}
                 for field in FIELDS:
                     values = np.array([r[field] for r in block])
-                    blocks[method][field] = values
                     row[field] = values.mean()
                     row[field+"_sd"] = values.std(ddof=1) if len(values)>1 else None
                 summary.append(row)
-            for field in ("xyz_cm", "success_pct", "xy_cm", "z_cm"):
-                a,b,c,d = [blocks[g][field] for g in DOMAINS]
-                contrasts = dict(wind_effect=(b-a+d-c)/2, mass_effect=(c-a+d-b)/2,
-                                 interaction=d-c-b+a, joint_minus_clean=d-a)
-                if stage == "best":
-                    contrasts["joint_minus_source"] = d-blocks["source"][field]
-                for contrast, delta in contrasts.items():
-                    effects.append(dict(scenario=scenario, stage=stage, metric=field, contrast=contrast,
-                                        mean=delta.mean(), sd=delta.std(ddof=1),
-                                        **{f"seed_{s}": v for s,v in zip(SEEDS,delta)}))
-    for name, rows in [("summary",summary),("by_seed",by_seed),("effects",effects),("episodes",episodes)]:
+    for name, rows in [("summary",summary),("by_seed",by_seed),("episodes",episodes)]:
         write_rows(root/f"{name}.csv",rows)
     stress = []
-    for method in METHODS:
+    for method in methods:
         block = [r for r in episodes if r["scenario"]=="stress" and r["method"]==method]
         for mass in ("light", "heavy"):
             for wind in ("lower", "upper"):

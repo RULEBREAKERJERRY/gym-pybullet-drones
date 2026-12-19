@@ -1,6 +1,6 @@
-"""Paired evaluation of PID, unchanged source, and four fine-tuning treatments."""
-import argparse
+"""Evaluate a single policy or compare challenge runs against PID and their source."""
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import json
 from pathlib import Path
 
@@ -9,22 +9,46 @@ import torch
 from stable_baselines3 import PPO
 
 from ..basic.env import PIDPolicy
-from ..basic.evaluate import evaluate
-from ..common import SEEDS, STEPS, TEST, write_rows
-from .env import DOMAINS, SCENARIOS, RobustHover
-
-METHODS = ("pid", "source", *DOMAINS)
+from ..basic.evaluate import evaluate, summarize
+from ..common import MASS_SPAN, SEEDS, TEST, WIND_N, evaluate_cli, evaluation_parser, write_rows
+from .env import SCENARIOS, RobustHover
 
 
-def cases():
-    # Fixed-budget comparisons on the joint test complement validation-selected checkpoints.
+def training_domain(root):
+    config = root / f"seed_{SEEDS[0]}" / "config.json"
+    return json.loads(config.read_text())["domain"]
+
+
+def cases(domain):
     for scenario in SCENARIOS:
-        for method in METHODS:
+        for method in ("pid", "source", domain):
             for seed in ([0] if method == "pid" else SEEDS):
                 yield method, seed, "best", scenario
-    for method in DOMAINS:
-        for seed in SEEDS:
-            yield method, seed, "final", "joint"
+    for seed in SEEDS:
+        yield domain, seed, "final", "joint"
+
+
+def policy_folder(root, domain, method, seed):
+    return (root if method == domain else root / method) / f"seed_{seed}"
+
+
+def load_and_eval(policy, output_dir=None, *, scenario="joint", wind_n=WIND_N, mass_fraction=MASS_SPAN):
+    env = RobustHover(scenario, wind_n=wind_n, mass_fraction=mass_fraction)
+    try:
+        if policy == "pid":
+            policy = PIDPolicy(env)
+        elif isinstance(policy, (str, Path)):
+            policy = PPO.load(policy, device="cpu")
+        rows = evaluate(policy, env, TEST)
+    finally:
+        env.close()
+    summary = dict(scenario=scenario, wind_n=wind_n, mass_fraction=mass_fraction, **summarize(rows))
+    if output_dir is not None:
+        folder = Path(output_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        write_rows(folder / "episodes.csv", rows)
+        (folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
 
 
 class TraceHover(RobustHover):
@@ -42,9 +66,8 @@ class TraceHover(RobustHover):
 
 
 def test_case(args):
-    root, (method, seed, stage, scenario) = args
+    folder, (method, seed, stage, scenario) = args
     torch.set_num_threads(1)
-    folder = root/method/f"seed_{seed}"
     output = folder/f"test_{stage}"
     output.mkdir(parents=True, exist_ok=True)
     env = TraceHover(scenario)
@@ -53,7 +76,8 @@ def test_case(args):
             policy = PIDPolicy(env)
         else:
             policy = PPO.load(folder/f"{stage}_model.zip", device="cpu")
-            expected = STEPS if stage == "final" else json.loads((folder/"best_validation.json").read_text())["steps"]
+            metadata = "config.json" if stage == "final" else "best_validation.json"
+            expected = json.loads((folder / metadata).read_text())["steps"]
             if expected != policy.num_timesteps or seed != policy.seed:
                 raise ValueError(folder)
         rows, traces, initial = [], [], []
@@ -74,11 +98,33 @@ def test_case(args):
     return method, seed, stage, scenario
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--jobs", type=int, default=6)
+def main():
+    parser = evaluation_parser(__doc__)
+    parser.add_argument("--scenario", choices=SCENARIOS)
+    parser.add_argument("--wind-n", type=float)
+    parser.add_argument("--mass-fraction", type=float)
+    parser.add_argument("--batch", action="store_true", help="evaluate all paired test scenarios")
+    parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
-    with ProcessPoolExecutor(args.jobs) as pool:
-        for item in pool.map(test_case, [(args.output, case) for case in cases()]):
-            print(item, flush=True)
+    if args.batch:
+        if (not args.output or args.jobs < 1 or args.policy or args.run or args.stage or args.scenario
+                or args.wind_n is not None or args.mass_fraction is not None):
+            parser.error("--batch takes --output and optional --jobs only")
+        root = args.output
+        domain = training_domain(root)
+        tasks = [(policy_folder(root, domain, case[0], case[1]), case) for case in cases(domain)]
+        with ProcessPoolExecutor(args.jobs) as pool:
+            for item in pool.map(test_case, tasks):
+                print(item, flush=True)
+        return
+    wind = WIND_N if args.wind_n is None else args.wind_n
+    mass = MASS_SPAN if args.mass_fraction is None else args.mass_fraction
+    scenario = args.scenario or "joint"
+    if not 0 <= wind < np.inf or not 0 <= mass < (0.5 if scenario == "stress" else 1):
+        parser.error("invalid wind or mass range for this scenario")
+    evaluator = partial(load_and_eval, scenario=scenario, wind_n=wind, mass_fraction=mass)
+    evaluate_cli(parser, evaluator, args=args)
+
+
+if __name__ == "__main__":
+    main()

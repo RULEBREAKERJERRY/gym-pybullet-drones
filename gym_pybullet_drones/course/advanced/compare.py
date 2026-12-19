@@ -8,15 +8,13 @@ from zipfile import ZipFile
 import numpy as np
 
 from ..common import (
-    INTERVAL,
     PATHS,
-    REWARDS,
     SEEDS,
-    STEPS,
     TEST,
-    TRACKING_GROUPS,
     read_rows,
     result_parser,
+    tracking_groups,
+    tracking_test,
     validation_steps,
     write_rows,
 )
@@ -31,24 +29,31 @@ def timestep(path):
 def compare_tracking(root):
     results, history, episodes = [], [], []
     keys = [(path, i) for path in PATHS for i in TEST]
-    for group in TRACKING_GROUPS:
+    groups = tracking_groups(root)
+    settings = None
+    for group in groups:
         for seed in [None] if group == "PID" else SEEDS:
-            run = root / group if not seed else root / group / f"seed_{seed}"
+            run = tracking_test(root, group, seed)
             step = 0
-            if seed and group != "BC_raw":
-                source = root / "sources" / f"seed_{seed}" / "initial_model.zip"
-                cfg = json.loads((run / "config.json").read_text())
-                assert cfg["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
-                assert cfg["seed"] == seed and cfg["group"] == group and cfg["learning_rate"] == 1e-5
-            if group in REWARDS:
-                val = read_rows(run / "validation.csv")
-                assert [int(x["steps"]) for x in val] == validation_steps(STEPS, INTERVAL)
+            if group == "ppo":
+                folder = root / f"seed_{seed}"
+                cfg = json.loads((folder / "config.json").read_text())
+                assert cfg["seed"] == seed
+                assert bool(cfg.get("source_model")) == ("BC" in groups)
+                if "BC" in groups:
+                    source = root / "sources" / folder.name / "initial_model.zip"
+                    assert cfg["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+                current = (cfg["learning_rate"], cfg["policy_kwargs"]["log_std_init"], cfg["steps"],
+                           cfg["eval_every"], cfg["velocity_scale"], cfg["attitude_scale"])
+                if settings is not None and settings != current:
+                    raise ValueError(f"Inconsistent training settings in {folder}")
+                settings = current
+                val = read_rows(folder / "validation.csv")
+                assert [int(x["steps"]) for x in val] == validation_steps(cfg["steps"], cfg["eval_every"])
                 best = min(val[1:], key=rank)
                 step = int(best["steps"])
-                assert (
-                    timestep(run / "best_model.zip") == step
-                    and timestep(run / "final_model.zip") == STEPS
-                )
+                assert timestep(folder / "best_model.zip") == step
+                assert timestep(folder / "final_model.zip") == cfg["steps"]
                 history.extend(dict(group=group, seed=seed, **r) for r in val)
             rows = read_rows(run / "episodes.csv")
             assert [(r["path"], int(r["episode_seed"])) for r in rows] == keys
@@ -83,7 +88,7 @@ def compare_tracking(root):
                     }
                 )
     summary = []
-    for group in TRACKING_GROUPS:
+    for group in groups:
         for path in (*PATHS, "both"):
             subset = [r for r in results if r["group"] == group and r["path"] == path]
             row = {"group": group, "path": path, "models": len(subset)}
@@ -92,33 +97,16 @@ def compare_tracking(root):
                 row[k] = np.mean(v)
                 row[k + "_sd"] = np.std(v, ddof=1) if len(v) > 1 else None
             summary.append(row)
-    effects = []
-    for path in (*PATHS, "both"):
-        for seed in SEEDS:
-            a, b, c, d = [
-                r["iae_ms"]
-                for r in results
-                if r["path"] == path and r["seed"] == seed and r["group"] in REWARDS
-            ]
-            effects.append(
-                {
-                    "path": path,
-                    "seed": seed,
-                    "velocity_ms": ((b - a) + (d - c)) / 2,
-                    "attitude_ms": ((c - a) + (d - b)) / 2,
-                    "interaction_ms": d - c - b + a,
-                }
-            )
     for name, rows in [
         ("by_seed", results),
         ("summary", summary),
         ("episodes", episodes),
         ("validation", history),
-        ("effects", effects),
     ]:
         write_rows(root / (name + ".csv"), rows)
-    pairs = []
-    for group in "ABCD":
+    if "BC" in groups:
+        pairs = []
+        group = "ppo"
         base = [r for r in episodes if r["group"] == "BC"]
         runs = [r for r in episodes if r["group"] == group]
         for name in (*PATHS, "both"):
@@ -127,7 +115,7 @@ def compare_tracking(root):
                 for b, a in zip(base, runs)
                 if b["failed"] == a["failed"] == "0" and name in ("both", a["path"])
             ]
-            bc, tuned = np.array(common).mean(axis=0)
+            bc, tuned = np.mean(common, axis=0) if common else (np.nan, np.nan)
             pairs.append(
                 {
                     "group": group,
@@ -138,12 +126,12 @@ def compare_tracking(root):
                     "change_ms": tuned - bc,
                 }
             )
-    write_rows(root / "paired_completed.csv", pairs)
+        write_rows(root / "paired_completed.csv", pairs)
     print("Failures", Counter((r["group"], r["reason"]) for r in episodes if r["reason"]))
 
 
 def main():
-    parser = result_parser(__doc__, advanced=True)
+    parser = result_parser(__doc__)
     args = parser.parse_args()
     compare_tracking(args.output)
 

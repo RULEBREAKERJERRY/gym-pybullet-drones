@@ -1,137 +1,189 @@
-> [!TIP]
-> For research work with **symbolic dynamics and constraints**, also try [`safe-control-gym`](https://github.com/learnsyslab/safe-control-gym)
->
-> For GPU-accelerated, **differentiable, JAX-based simulation**, also try [`crazyflow`](https://github.com/learnsyslab/crazyflow)
->
-> For real-world deployment of **PX4/ArduPilot + ROS2 + JetPack**, use [`aerial-autonomy-stack`](https://github.com/JacopoPan/aerial-autonomy-stack)
+# 四旋翼无人机控制
 
-# gym-pybullet-drones
+本项目在 PyBullet 中训练 Crazyflie 四旋翼无人机。基础任务比较 PPO 和 PID 的悬停精度，进阶任务跟踪圆形和 8 字轨迹。两项任务都支持从随机权重训练 PPO，或从行为克隆（BC）模型微调。挑战任务检验悬停策略在风扰和质量变化下的表现。
 
-This is a minimalist refactoring of the original `gym-pybullet-drones` repository, designed for compatibility with [`gymnasium`](https://github.com/Farama-Foundation/Gymnasium), [`stable-baselines3` 2.0](https://github.com/DLR-RM/stable-baselines3/pull/1327), and [`betaflight`](https://github.com/betaflight/betaflight) SITL.
+<a id="installation"></a>
 
-> **NEWS**: `gym-pybullet-drones` was featured in [GitHub's Maintainer Spotlight 2026](https://maintainermonth.github.com/academia/gym-pybullet-drones-maintainer-spotlight)
+## 安装与验证
 
-> **NOTE**: if you want to access the original IROS 2021 codebase, please `git checkout [paper|master]`
+使用 Python 3.12 和 CPU 即可。代码位于 `jerry` 分支，若已在该分支的仓库根目录，跳过前两行。
 
-<img src="gym_pybullet_drones/assets/helix.gif" alt="formation flight" width="325"> <img src="gym_pybullet_drones/assets/helix.png" alt="control info" width="425">
-
-## Installation
-
-Tested on Intel x64/Ubuntu 24.04 and Apple Silicon/macOS 26.
-
-```sh
-git clone https://github.com/learnsyslab/gym-pybullet-drones.git
-cd gym-pybullet-drones/
-
-conda create -n drones python=3.12
-conda activate drones
-
-# Beyond Python 3.10, `pybullet` has no pre-built wheel
-# On Ubuntu, install `gcc` to let `pip3 install` build `pybullet`
-sudo apt install build-essential
-# On macOS, build and install `pybullet` with
-CFLAGS="-Dfdopen=fdopen" pip install pybullet --no-cache-dir
-
-pip3 install -e .
-
-# check installed packages with `conda list`, deactivate with `conda deactivate`, remove with `conda remove -n drones --all`
+```bash
+git clone --branch jerry https://github.com/RULEBREAKERJERRY/gym-pybullet-drones.git
+cd gym-pybullet-drones
+conda create -n rl_drones python=3.12 -y
+conda activate rl_drones
+export PYTHONNOUSERSITE=1 MPLBACKEND=Agg
+python -m pip install -e . tensorboard
+python -m pip check
+python -m pytest -q tests/test_course_*.py
 ```
 
-## Use
+<a id="experiments"></a>
 
-### Control examples
+## 复现训练与评估
 
-```sh
-cd gym_pybullet_drones/examples/
-python3 pid.py
-python3 pid_velocity.py
-python3 mrac.py
+从仓库根目录运行，先在当前终端设置输出路径。
+
+```bash
+out=results
 ```
 
-### Downwash effect example
+悬停微调和跟踪微调共用同一个 BC 起点，挑战任务从悬停微调模型继续训练。每次训练使用新的实验目录，评估时复用该目录。
 
-```sh
-cd gym_pybullet_drones/examples/
-python3 downwash.py
+- `python -m scripts.run` 中训练命令是 `--stage train`，评估命令是 `--stage evaluate`，`--stage all` 可以一次完成整个流程（纯 BC 除外，需单独运行 `--stage evaluate`，且不生成图表）。
+- `--jobs` 控制最大并发数。默认并行训练种子 11、23、37。设为 `--jobs 1` 时依次训练。
+
+### 行为克隆（BC）
+
+用 PID 的悬停示范训练一次。
+
+```bash
+# 训练
+python -m scripts.run --task hover --stage train --bc --output "$out/bc"
+
+# 评估
+python -m scripts.run --task hover --stage evaluate --output "$out/bc"
 ```
 
-### Reinforcement learning examples (SB3's PPO)
+### 悬停基线
 
-```sh
-cd gym_pybullet_drones/examples/
+从随机权重训练 PPO。奖励函数惩罚位置误差与姿态/角速度，关闭速度惩罚，保留存活奖励和失败惩罚。
 
-# single agent, task: single drone hover at z == 1.0
-python learn.py
-LATEST_MODEL=$(ls -t results | head -n 1) && python play.py --model_path "results/${LATEST_MODEL}/best_model.zip"
+```bash
+# 训练
+python -m scripts.run --task hover --stage train \
+  --lr 3e-4 --log-std-init -1.5 --steps 524288 \
+  --velocity-scale 0 --attitude-scale 1 --output "$out/basic_ppo"
 
-# multi-agent, task: 2-drone hover at z == 1.2 and 0.7
-python learn.py --multiagent true
-LATEST_MODEL=$(ls -t results | head -n 1) && python play.py --multiagent true --model_path "results/${LATEST_MODEL}/best_model.zip"
+# 评估
+python -m scripts.run --task hover --stage evaluate --output "$out/basic_ppo"
 ```
 
-<img src="gym_pybullet_drones/assets/rl.gif" alt="rl example" width="375"> <img src="gym_pybullet_drones/assets/marl.gif" alt="marl example" width="375">
+### 悬停微调
 
-### Run all tests
+从 BC 继续训练 PPO。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
 
-```sh
-# from the repo's top folder
-cd gym-pybullet-drones/
-pytest tests/
+```bash
+# 训练
+python -m scripts.run --task hover --stage train --source "$out/bc" \
+  --lr 1e-5 --log-std-init -3.5 --steps 262144 \
+  --velocity-scale 0 --attitude-scale 0 --output "$out/basic_bc_ppo"
+
+# 评估
+python -m scripts.run --task hover --stage evaluate --output "$out/basic_bc_ppo"
 ```
 
-### Betaflight SITL example (Ubuntu only)
+### 轨迹跟踪基线
 
-```sh
-# one-time setup: from the repo's top folder, build one SITL executable per drone (e.g. 2), if needed, `apt install curl`
-cd gym-pybullet-drones/
-./gym_pybullet_drones/assets/clone_bfs.sh 2
+从随机权重训练 PPO。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
 
-# run the example
-cd gym_pybullet_drones/examples/
-python3 beta.py --num_drones 2
-# --num_drones must be <= the number passed to clone_bfs.sh
+```bash
+# 训练
+python -m scripts.run --task tracking --stage train \
+  --lr 3e-4 --log-std-init -1.5 --steps 1048576 \
+  --velocity-scale 0 --attitude-scale 0 --output "$out/advanced_ppo"
+
+# 评估
+python -m scripts.run --task tracking --stage evaluate --output "$out/advanced_ppo"
 ```
 
-## Citation
+### 轨迹跟踪微调
 
-If you wish, please cite our [IROS 2021 paper](https://arxiv.org/abs/2103.02142) ([and original codebase](https://github.com/learnsyslab/gym-pybullet-drones/tree/paper)) as
+从 BC 继续训练 PPO。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
 
-```bibtex
-@INPROCEEDINGS{panerati2021learning,
-      title={Learning to Fly---a Gym Environment with PyBullet Physics for Reinforcement Learning of Multi-agent Quadcopter Control}, 
-      author={Jacopo Panerati and Hehui Zheng and SiQi Zhou and James Xu and Amanda Prorok and Angela P. Schoellig},
-      booktitle={2021 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS)},
-      year={2021},
-      volume={},
-      number={},
-      pages={7512-7519},
-      doi={10.1109/IROS51168.2021.9635857}
-}
+```bash
+# 训练
+python -m scripts.run --task tracking --stage train --source "$out/bc" \
+  --lr 1e-5 --log-std-init -3.5 --steps 262144 \
+  --velocity-scale 0 --attitude-scale 0 --output "$out/advanced_bc_ppo"
+
+# 评估
+python -m scripts.run --task tracking --stage evaluate --output "$out/advanced_bc_ppo"
 ```
 
-## References
+### 抗扰悬停
 
-- Erwin Coumans and Yunfei Bai (2023) [*PyBullet Quickstart Guide*](https://docs.google.com/document/d/10sXEhzFRSnvFcl3XxNGhnD4N2SedqwdAvK3dsihxVUA/edit?tab=t.0#heading=h.2ye70wns7io3)
-- Carlos Luis and Jerome Le Ny (2016) [*Design of a Trajectory Tracking Controller for a Nanoquadcopter*](https://arxiv.org/pdf/1608.05786.pdf)
-- Nathan Michael, Daniel Mellinger, Quentin Lindsey, Vijay Kumar (2010) [*The GRASP Multiple Micro-UAV Testbed*](https://ieeexplore.ieee.org/document/5569026)
-- Benoit Landry (2014) [*Planning and Control for Quadrotor Flight through Cluttered Environments*](http://groups.csail.mit.edu/robotics-center/public_papers/Landry15)
-- Julian Forster (2015) [*System Identification of the Crazyflie 2.0 Nano Quadrocopter*](https://www.research-collection.ethz.ch/handle/20.500.11850/214143)
-- Antonin Raffin, Ashley Hill, Maximilian Ernestus, Adam Gleave, Anssi Kanervisto, and Noah Dormann (2019) [*Stable Baselines3*](https://github.com/DLR-RM/stable-baselines3)
-- Guanya Shi, Xichen Shi, Michael O’Connell, Rose Yu, Kamyar Azizzadenesheli, Animashree Anandkumar, Yisong Yue, and Soon-Jo Chung (2019)
-[*Neural Lander: Stable Drone Landing Control Using Learned Dynamics*](https://arxiv.org/pdf/1811.08027.pdf)
-- C. Karen Liu and Dan Negrut (2020) [*The Role of Physics-Based Simulators in Robotics*](https://www.annualreviews.org/doi/pdf/10.1146/annurev-control-072220-093055)
-- Yunlong Song, Selim Naji, Elia Kaufmann, Antonio Loquercio, and Davide Scaramuzza (2020) [*Flightmare: A Flexible Quadrotor Simulator*](https://arxiv.org/pdf/2009.00563.pdf)
+挑战任务从悬停微调实验中各个种子的 `best_model.zip` 继续训练。`--wind-n` 设置水平基础风力上限（N），`--mass-fraction` 设置相对质量偏差上限。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
 
------
-> UTIAS / [Learning Systems and Robotics Lab](https://github.com/learnsyslab) / [Vector Institute](https://github.com/VectorInstitute) / University of Cambridge's [Prorok Lab](https://github.com/proroklab)
+```bash
+# 训练
+python -m scripts.run --task challenge --stage train --source "$out/basic_bc_ppo" \
+  --lr 1e-5 --steps 262144 --wind-n 0.012 --mass-fraction 0.10 \
+  --velocity-scale 0 --attitude-scale 0 --output "$out/challenge_ppo_finetune"
 
-<!--
-## TODOs
+# 评估
+python -m scripts.run --task challenge --stage evaluate --output "$out/challenge_ppo_finetune"
+```
 
-- [ ] Add motor delay, advanced ESC modeling by implementing a buffer in `BaseAviary._dynamics()`
-- [ ] Replace `rpy` with quaternions (and `ang_vel` with body rates) by editing `BaseAviary._updateAndStoreKinematicInformation()`, `BaseAviary._getDroneStateVector()`, and the `.computeObs()` methods of relevant subclasses
+## 单种子评估
 
-## Troubleshooting
+从已有实验中选择一个训练种子的模型进行评估。下例使用种子 11，也可将 `seed` 改为 `23` 或 `37`。每个场景使用相同的 100 个测试回合。抗扰悬停的 `--scenario` 可选 `clean`、`wind`、`mass`、`joint`（默认）和 `stress`。
 
-- On Ubuntu, with an NVIDIA card, if you receive a "Failed to create and OpenGL context" message, launch `nvidia-settings` and under "PRIME Profiles" select "NVIDIA (Performance Mode)", reboot and try again.
--->
+<details>
+<summary>展开单种子评估命令</summary>
+
+```bash
+out=results
+seed=11
+
+# 行为克隆
+python -m gym_pybullet_drones.course.basic.evaluate --run "$out/bc/seed_${seed}"
+
+# 悬停基线与微调
+python -m gym_pybullet_drones.course.basic.evaluate --run "$out/basic_ppo/seed_${seed}"
+python -m gym_pybullet_drones.course.basic.evaluate --run "$out/basic_bc_ppo/seed_${seed}"
+
+# 轨迹跟踪基线与微调
+python -m gym_pybullet_drones.course.advanced.evaluate --run "$out/advanced_ppo/seed_${seed}"
+python -m gym_pybullet_drones.course.advanced.evaluate --run "$out/advanced_bc_ppo/seed_${seed}"
+
+# 抗扰悬停
+python -m gym_pybullet_drones.course.challenge.evaluate --run "$out/challenge_ppo_finetune/seed_${seed}" --scenario joint
+```
+
+</details>
+
+## 模型与指标
+
+- 训练在 `<output>/seed_<seed>/` 下保存 `config.json` 和模型。PPO 的 `validation.csv` 记录验证曲线，`best_validation.json` 记录最佳检查点的步数和指标。
+- `--source` 指向源实验根目录，`--run` 指向具体种子目录。单模型评估默认使用 `best_model.zip`，可用 `--stage initial best final` 评估三个检查点。纯 BC 只有 `initial_model.zip`。
+- 单模型评估时，将 `--run ...` 换成 `--policy pid --output <目录>` 可评估 PID。
+
+批量评估时，各模型在每种场景下测试相同的 100 个回合，再汇总三个训练种子的均值和样本标准差。
+
+| 任务 | 指标 | 批量评估的主要输出 |
+|---|---|---|
+| [悬停](gym_pybullet_drones/course/basic/evaluate.py) | 成功率、最后 2 秒的三轴平均绝对误差（XYZ MAE）和高度 MAE | `comparison.json`、`learning_curves.png` |
+| [跟踪](gym_pybullet_drones/course/advanced/evaluate.py) | 圆形和 8 字轨迹的完成率、全程三维位置误差积分（IAE，m·s） | `summary.csv`、`paths.png` |
+| [挑战](gym_pybullet_drones/course/challenge/evaluate.py) | 无扰动、风扰、质量变化、联合扰动和压力测试下的稳态误差与成功率 | `summary.csv`、`overview.png` |
+
+<a id="parameters"></a>
+
+## 可调参数与默认值
+
+| 可选参数 | 默认值 |
+|---|---|
+| `--lr` | 从头训练 `3e-4`，微调和挑战 `1e-5` |
+| `--log-std-init` | 从头训练 `-1.5`，微调 `-3.5`，挑战继承模型 |
+| `--steps` | 悬停基线 `524288`，跟踪基线 `1048576`，微调和挑战 `262144` |
+| `--eval-every` | 从头训练 `32768`，微调和挑战 `16384` |
+| `--velocity-scale` | `1` |
+| `--attitude-scale` | `1` |
+| `--action-layout` | `motor` |
+| `--bc` | `false` |
+| `--source` | 从头训练 `None` |
+| `--wind-n` | `0.012` |
+| `--mass-fraction` | `0.10` |
+| `--stage` | `all` |
+| `--jobs` | `3` |
+
+## 训练记录
+
+运行 `tensorboard --logdir results` 查看训练曲线。
+
+## 代码来源
+
+本项目复用 [gym-pybullet-drones](https://github.com/learnsyslab/gym-pybullet-drones) 的仿真环境和 PID 控制器，以及 [Stable-Baselines3](https://github.com/DLR-RM/stable-baselines3) 的 PPO 实现。
+
+上游项目的技术细节见 [Panerati 等，IROS 2021](https://doi.org/10.1109/IROS51168.2021.9635857)。仓库沿用 [MIT 许可证](LICENSE)。

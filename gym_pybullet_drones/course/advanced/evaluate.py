@@ -100,7 +100,7 @@ def main():
         action="store_true",
         help="use a 12-input hover BC checkpoint without turn references",
     )
-    evaluate_cli(parser, load_and_eval, tracking=True)
+    evaluate_cli(parser, load_and_eval)
 
 
 if __name__ == "__main__":

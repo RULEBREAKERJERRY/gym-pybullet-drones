@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 
 SEEDS = (11, 23, 37)
@@ -10,13 +11,87 @@ VALIDATION_SEEDS = tuple(range(1000, 1010))
 TEST_SEEDS = (2000, 3000, 4000, 5000, 6000)
 EPISODES_PER_SEED = 20
 TEST = [base + i for base in TEST_SEEDS for i in range(EPISODES_PER_SEED)]
-STEPS, INTERVAL = 131072, 16384
+WORKERS, ROLLOUT_STEPS = 4, 512
+STEPS, INTERVAL = 262144, 16384
 STAGES = ("initial", "best", "final")
-BC_GROUPS = {"A": (False, -1.5), "B": (False, -3.5), "C": (True, -1.5), "D": (True, -3.5)}
-RATES = ("3e-4", "1e-4", "3e-5", "1e-5")
 PATHS = ("circle", "eight")
-REWARDS = {"A": (False, False), "B": (True, False), "C": (False, True), "D": (True, True)}
-TRACKING_GROUPS = ("PID", "BC_raw", "BC", *REWARDS)
+WIND_N, MASS_SPAN = 0.012, 0.10
+DOMAINS = ("clean", "wind", "mass", "joint")
+
+
+def domain_name(wind_n, mass_fraction):
+    if wind_n:
+        return "joint" if mass_fraction else "wind"
+    return "mass" if mass_fraction else "clean"
+
+
+def training_options(parser, *, task=None):
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--steps", type=int)
+    parser.add_argument("--eval-every", type=int)
+    parser.add_argument("--lr", "--learning-rate", dest="learning_rate", type=float)
+    parser.add_argument("--log-std-init", type=float, help="initial log standard deviation of actions")
+    parser.add_argument("--velocity-scale", type=float, help="velocity cost multiplier")
+    parser.add_argument("--attitude-scale", type=float, help="angle and angular rate cost multiplier")
+    if task in (None, "challenge"):
+        parser.add_argument("--wind-n", type=float, help="maximum base wind force in N (0 disables)")
+        parser.add_argument("--mass-fraction", type=float, help="relative mass deviation (0 disables)")
+    parser.add_argument("--source", type=Path, required=task == "challenge",
+                        help="per-seed hover checkpoints (best for challenge, initial BC otherwise)")
+    if task in ("tracking", "challenge"):
+        parser.set_defaults(action_layout="motor")
+    else:
+        parser.add_argument("--action-layout", choices=("motor", "mixed", "attitude"), default="motor")
+    if task in (None, "hover"):
+        parser.add_argument("--bc", action="store_true", help="train a hover policy from PID demonstrations")
+    else:
+        parser.set_defaults(bc=False)
+
+
+def validate_training(parser, args):
+    rollout = WORKERS * ROLLOUT_STEPS
+    for value in (args.steps, args.eval_every):
+        if value is not None and (value <= 0 or value % rollout):
+            parser.error(f"--steps and --eval-every must be positive multiples of {rollout}")
+    challenge = args.task == "challenge"
+    if challenge:
+        if not args.source or args.bc:
+            parser.error("challenge requires --source with trained hover checkpoints")
+        if args.wind_n is None:
+            args.wind_n = WIND_N
+        if args.mass_fraction is None:
+            args.mass_fraction = MASS_SPAN
+        if not 0 <= args.wind_n < math.inf or not 0 <= args.mass_fraction < 1:
+            parser.error("--wind-n must be finite and nonnegative, --mass-fraction must be in [0, 1)")
+    elif getattr(args, "wind_n", None) is not None or getattr(args, "mass_fraction", None) is not None:
+        parser.error("wind and mass options require --task challenge")
+    tracking_from_scratch = args.task == "tracking" and args.source is None
+    if args.velocity_scale is None:
+        args.velocity_scale = 1.0
+    if args.attitude_scale is None:
+        args.attitude_scale = 1.0
+    if args.bc:
+        if args.task != "hover" or args.source or args.action_layout != "motor":
+            parser.error("--bc requires hover with motor actions and no --source")
+        if args.steps is not None or args.eval_every is not None or args.learning_rate is not None:
+            parser.error("--bc skips PPO, omit PPO options")
+    elif args.source and args.action_layout != "motor":
+        parser.error("BC checkpoints require --action-layout motor")
+    if args.task != "hover" and args.action_layout != "motor":
+        parser.error("--action-layout is only available for hover")
+    if not args.bc:
+        if args.steps is None:
+            if tracking_from_scratch:
+                args.steps = 1048576
+            else:
+                args.steps = STEPS if args.source else 524288
+        args.eval_every = args.eval_every or (INTERVAL if args.source else 32768)
+    if not all(math.isfinite(x) and x >= 0 for x in (args.velocity_scale, args.attitude_scale)):
+        parser.error("reward scales must be finite and nonnegative")
+    if args.log_std_init is not None and not math.isfinite(args.log_std_init):
+        parser.error("--log-std-init must be finite")
+    if args.learning_rate is not None and not 0 < args.learning_rate < math.inf:
+        parser.error("--lr must be finite and positive")
 
 
 def read_rows(path):
@@ -31,17 +106,9 @@ def write_rows(path, rows):
         writer.writerows(rows)
 
 
-def result_parser(description, *, advanced=False, default=None):
+def result_parser(description):
     parser = argparse.ArgumentParser(description=description)
-    choices = ("tracking",) if advanced else ("hover", "bc", "lr")
-    parser.add_argument("--experiment", choices=choices, default=choices[0])
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=default,
-        required=default is None,
-        help="experiment root directory",
-    )
+    parser.add_argument("--output", type=Path, required=True)
     return parser
 
 
@@ -60,12 +127,13 @@ def evaluation_parser(description):
     return parser
 
 
-def evaluate_cli(parser, load_and_eval, *, tracking=False):
+def evaluate_cli(parser, load_and_eval, *, args=None):
     """Run a task's evaluator on a policy or a selection of validated checkpoints."""
     import torch
     from stable_baselines3 import PPO
 
-    args = parser.parse_args()
+    if args is None:
+        args = parser.parse_args()
     policies = [x for x in (args.policy, getattr(args, "checkpoint", None)) if x is not None]
     if len(policies) + int(args.run is not None) != 1:
         parser.error("specify either --policy or --run")
@@ -81,7 +149,9 @@ def evaluate_cli(parser, load_and_eval, *, tracking=False):
         return
 
     config = json.loads((args.run / "config.json").read_text())
-    primary = "initial" if tracking and config.get("group") == "BC" else "best"
+    primary = "initial" if config["steps"] == 0 else "best"
+    if primary == "initial" and args.stage and set(args.stage) != {"initial"}:
+        parser.error("a BC run has only the initial checkpoint")
     for stage in args.stage or [primary]:
         model = PPO.load(args.run / f"{stage}_model.zip", device="cpu")
         expected = 0
@@ -92,12 +162,26 @@ def evaluate_cli(parser, load_and_eval, *, tracking=False):
         if model.num_timesteps != expected:
             raise ValueError(f"Unexpected {stage} checkpoint step in {args.run}")
         output = args.output or args.run
-        # Historical tracking runs keep their primary test files beside the model.
-        if not tracking or stage != primary:
-            output /= f"test_{stage}"
+        output /= f"test_{stage}"
         scores = load_and_eval(model, output)
         print(stage, expected, scores)
 
 
 def validation_steps(steps, interval):
     return [*range(0, steps, interval), steps]
+
+
+def tracking_groups(root):
+    config = json.loads((root / f"seed_{SEEDS[0]}" / "config.json").read_text())
+    if config.get("source_model"):
+        return ("PID", "BC_raw", "BC", "ppo")
+    return ("PID", "ppo")
+
+
+def tracking_test(root, name, seed):
+    if name == "PID":
+        return root / "PID"
+    folder = f"seed_{seed}"
+    if name == "BC_raw":
+        return root / name / folder
+    return root / folder / ("test_initial" if name == "BC" else "test_best")

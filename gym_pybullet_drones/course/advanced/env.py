@@ -4,7 +4,7 @@ import gymnasium as gym
 import numpy as np
 
 from ..basic.env import CourseHover, PIDPolicy
-from ..common import PATHS, REWARDS
+from ..common import PATHS
 
 
 def reference(path, phase, period=8.0, gravity=9.8):
@@ -40,14 +40,13 @@ def reference(path, phase, period=8.0, gravity=9.8):
     )
 
 
-def tracking_reward(obs, group, failed):
-    velocity, attitude = REWARDS[group]
+def tracking_reward(obs, failed, *, velocity_scale=1.0, attitude_scale=1.0):
     p, angles, v, rates = obs[:12].reshape(4, 3)
     return float(
         1
         - 10 * (p @ p)
-        - velocity * (v @ v)
-        - attitude * (2 * (angles @ angles) + 0.05 * (rates @ rates))
+        - velocity_scale * (v @ v)
+        - attitude_scale * (2 * (angles @ angles) + 0.05 * (rates @ rates))
         - 10 * failed
     )
 
@@ -55,11 +54,8 @@ def tracking_reward(obs, group, failed):
 class CourseTracking(CourseHover):
     """Train on a uniform mixture. Pass options={'path': ...} for paired evaluation."""
 
-    def __init__(self, group="D"):
-        if group not in REWARDS:
-            raise ValueError(group)
-        self.group = group
-        super().__init__()
+    def __init__(self, *, velocity_scale=1.0, attitude_scale=1.0):
+        super().__init__(velocity_scale=velocity_scale, attitude_scale=attitude_scale)
         self.horizon = self.CTRL_FREQ * self.EPISODE_LEN_SEC
         phases = np.arange(self.horizon) * (2 * np.pi / self.horizon)
         self.tables = {
@@ -102,7 +98,10 @@ class CourseTracking(CourseHover):
         ).astype(np.float32)
 
     def _computeReward(self):
-        return tracking_reward(self._computeObs(), self.group, self._computeTerminated())
+        return tracking_reward(
+            self._computeObs(), self._computeTerminated(),
+            velocity_scale=self.velocity_scale, attitude_scale=self.attitude_scale,
+        )
 
 
 class TrackingPID(PIDPolicy):

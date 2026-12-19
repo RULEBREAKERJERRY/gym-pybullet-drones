@@ -8,19 +8,16 @@ from gym_pybullet_drones.control.DSLPIDControl import DSLPIDControl
 from gym_pybullet_drones.envs.HoverAviary import HoverAviary
 from gym_pybullet_drones.utils.enums import ActionType
 
-from ..common import REWARDS
 
-
-def hover_reward(obs, group, failed):
+def hover_reward(obs, failed, *, velocity_scale=1.0, attitude_scale=1.0):
     """Switch velocity and attitude costs independently, preserving hover weights."""
-    use_velocity, use_attitude = REWARDS[group]
     pos, angles, velocity, rates = obs.reshape(4, 3)
     return float(
         1
         - 5 * (pos @ pos)
-        - (0.2 if use_velocity else 0) * (velocity @ velocity)
-        - (0.5 if use_attitude else 0) * (angles @ angles)
-        - (0.02 if use_attitude else 0) * (rates @ rates)
+        - (0.2 * velocity_scale) * (velocity @ velocity)
+        - (0.5 * attitude_scale) * (angles @ angles)
+        - (0.02 * attitude_scale) * (rates @ rates)
         - 10 * failed
     )
 
@@ -44,10 +41,9 @@ class CourseHover(HoverAviary):
         ]
     )
 
-    def __init__(self, action_layout="motor", reward_group="D"):
-        if reward_group not in REWARDS:
-            raise ValueError(reward_group)
-        self.reward_group = reward_group
+    def __init__(self, action_layout="motor", *, velocity_scale=1.0, attitude_scale=1.0):
+        self.velocity_scale = velocity_scale
+        self.attitude_scale = attitude_scale
         self.action_layout = action_layout
         super().__init__(act=ActionType.RPM, gui=False)
 
@@ -131,7 +127,10 @@ class CourseHover(HoverAviary):
         return self.step_counter + self.PYB_STEPS_PER_CTRL >= self.EPISODE_LEN_SEC * self.PYB_FREQ
 
     def _computeReward(self):
-        return hover_reward(self._computeObs(), self.reward_group, self._computeTerminated())
+        return hover_reward(
+            self._computeObs(), self._computeTerminated(),
+            velocity_scale=self.velocity_scale, attitude_scale=self.attitude_scale,
+        )
 
     def _computeInfo(self):
         return {}
