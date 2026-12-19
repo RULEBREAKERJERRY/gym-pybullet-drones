@@ -1,47 +1,41 @@
-"""Replay tracking controllers on the same circle and figure-eight test episodes."""
+"""Replay PID, PPO and BC + PPO on two matching starts per tracking path."""
 
+import json
 from contextlib import closing
 
 from stable_baselines3 import PPO
 
-from ..common import PATHS, TEST, tracking_groups, tracking_test
-from ..recording import Clip, render_movie, tr, video_parser
+from ..common import PATHS, tracking_test
+from ..recording import Clip, comparison_args, render_movie, select_ppo, tr
 from .env import CourseTracking, TrackingPID
-from .evaluate import RawAttitudeBC
+from .evaluate import rank
+
+
+def best_ppo(root, seed):
+    """Prefer fewer validation failures, then smaller integrated tracking error."""
+    return select_ppo(root, seed, "advanced", rank)
 
 
 def render(args):
     root = args.output
-    transfer = "BC" in tracking_groups(root)
-    seed = f"seed_{args.seed}"
+    ppo = args.ppo or best_ppo(root.parent, args.seed)
+    print(f"PPO: {ppo}/seed_{args.seed}/best_model.zip", flush=True)
     with closing(CourseTracking()) as env:
-        models = [("PID", "PID", TrackingPID(env))]
-        if transfer:
-            models.extend([
-                ("BC_raw", tr("悬停 BC · 原始姿态", "BC / raw attitude"),
-                 RawAttitudeBC(env, root / "sources" / seed / "initial_model.zip")),
-                ("BC", tr("迁移 BC · 参考姿态", "BC / reference attitude"),
-                 PPO.load(root / seed / "initial_model.zip", device="cpu")),
-            ])
-        models.append(("ppo", "BC + PPO" if transfer else "PPO",
-                       PPO.load(root / seed / "best_model.zip", device="cpu")))
-        episodes = [args.episode_seed]
-        if not transfer:
-            episodes.append(TEST[(TEST.index(args.episode_seed) + 20) % len(TEST)])
-        clips = []
-        for path in PATHS:
-            for episode in episodes:
-                for key, label, policy in models:
-                    test = tracking_test(root, key, args.seed)
-                    clips.append(Clip(env, policy, label, episode, path=path,
-                                      scores=test / "episodes.csv", trace=test / "trajectories.npz"))
+        methods = [("PID", TrackingPID(env), tracking_test(root, "PID", args.seed))]
+        for directory, label in ((ppo, "PPO"), (root, "BC + PPO")):
+            run = directory / f"seed_{args.seed}"
+            config = json.loads((run / "config.json").read_text())
+            if bool(config.get("source_model")) != (label == "BC + PPO"):
+                raise ValueError("Use --output for the BC + PPO experiment and --ppo for pure PPO.")
+            model = PPO.load(run / "best_model.zip", device="cpu")
+            methods.append((label, model, tracking_test(directory, "ppo", args.seed)))
+        clips = [
+            Clip(env, policy, label, episode, path=path,
+                 scores=test / "episodes.csv", trace=test / "trajectories.npz")
+            for path in PATHS for episode in args.episodes for label, policy, test in methods
+        ]
         render_movie(args, "tracking", tr("轨迹跟踪", "Tracking"), clips)
 
 
 if __name__ == "__main__":
-    parser = video_parser(__doc__)
-    parser.add_argument("--episode-seed", type=int, default=2000)
-    args = parser.parse_args()
-    if args.episode_seed not in TEST:
-        parser.error("--episode-seed must select a test start")
-    render(args)
+    render(comparison_args(__doc__))
