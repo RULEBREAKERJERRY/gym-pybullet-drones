@@ -7,6 +7,20 @@ from gym_pybullet_drones.course.advanced.env import (
     reference,
     tracking_reward,
 )
+from gym_pybullet_drones.course.advanced.metrics import mean_after_2s_cm, tracking_success
+
+
+def test_tracking_success_window_and_threshold():
+    # Large initial errors are allowed while catching up. All 180 later samples count.
+    distances = np.full(240, 0.1)
+    distances[:60] = 0.5
+    distances[60] = 0.2
+    distances[-1] = 0.0
+    assert mean_after_2s_cm(distances) == pytest.approx(10.0)
+    assert tracking_success(False, 240, 10.0)
+    assert not tracking_success(False, 240, 10.001)
+    assert not tracking_success(False, 239, 0.0)
+    assert not tracking_success(True, 240, 0.0)
 
 
 @pytest.mark.parametrize("path", PATHS)

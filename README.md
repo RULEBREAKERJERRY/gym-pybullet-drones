@@ -1,12 +1,20 @@
-# 四旋翼无人机控制
+# 学习型四旋翼无人机飞控
 
-本项目在 PyBullet 中训练 Crazyflie 四旋翼无人机。基础任务比较 PPO 和 PID 的悬停精度，进阶任务跟踪圆形和 8 字轨迹。两项任务都支持从随机权重训练 PPO，或从行为克隆（BC）模型微调。挑战任务检验悬停策略在风扰和质量变化下的表现。
+本项目在 PyBullet 中训练 Crazyflie 四旋翼无人机，使用 Stable-Baselines3 的 PPO，并用仓库自带的 PID 作对照。悬停和轨迹跟踪支持从随机权重训练，也支持从 PID 行为克隆（BC）模型微调。
+
+| 题目要求 | 任务与关键对照 | 主要指标 |
+|---|---|---|
+| 基础 · 单机悬停 | `hover`，在相同随机初态下比较 PPO 和 PID | 学习曲线、成功率、稳态 XYZ 和高度误差 |
+| 进阶 · 轨迹跟踪 | `tracking`，比较圆形和 8 字轨迹上的 PPO、PID，并消融速度与姿态奖励项 | 完成率、跟踪达标率、全程三维位置误差积分（IAE） |
+| 挑战 · 抗扰悬停 | `challenge`，从相同悬停模型继续训练，消融风扰和质量随机化 | 各测试场景的成功率与稳态误差 |
+
+课程代码位于 [`gym_pybullet_drones/course/`](gym_pybullet_drones/course/)，三个任务分别位于 `basic/`、`advanced/` 和 `challenge/`。[`scripts/run.py`](scripts/run.py) 调度训练、评估与绘图，[`scripts/ablation.py`](scripts/ablation.py) 汇总消融实验。
 
 <a id="installation"></a>
 
 ## 安装与验证
 
-使用 Python 3.12 和 CPU 即可。代码位于 `jerry` 分支，若已在该分支的仓库根目录，跳过前两行。
+使用 Python 3.12 和 CPU 即可。代码位于 `jerry` 分支，若已在该分支的仓库根目录，跳过前两行。绘制中文图表需要系统字体，例如 Noto Sans CJK SC 或微软雅黑。
 
 ```bash
 git clone --branch jerry https://github.com/RULEBREAKERJERRY/gym-pybullet-drones.git
@@ -14,7 +22,7 @@ cd gym-pybullet-drones
 conda create -n rl_drones python=3.12 -y
 conda activate rl_drones
 export PYTHONNOUSERSITE=1 MPLBACKEND=Agg
-python -m pip install -e . tensorboard
+python -m pip install -e .
 python -m pip check
 python -m pytest -q tests/test_course_*.py
 ```
@@ -33,6 +41,7 @@ out=results
 
 - `python -m scripts.run` 中训练命令是 `--stage train`，评估命令是 `--stage evaluate`，`--stage all` 可以一次完成整个流程（纯 BC 除外，需单独运行 `--stage evaluate`，且不生成图表）。
 - `--jobs` 控制最大并发数。默认并行训练种子 11、23、37。设为 `--jobs 1` 时依次训练。
+- PPO 用固定的 10 个验证初态选择各训练种子的最佳检查点。最终评估使用另外 100 个初态，每个策略在每条轨迹或每种扰动场景下使用相同的测试初态。
 
 ### 行为克隆（BC）
 
@@ -49,6 +58,8 @@ python -m scripts.run --task hover --stage evaluate --output "$out/bc"
 ### 悬停基线
 
 从随机权重训练 PPO。奖励函数惩罚位置误差与姿态/角速度，关闭速度惩罚，保留存活奖励和失败惩罚。
+
+悬停目标为 `(0, 0, 1)` 米。初始位置相对目标在 X、Y 方向各采样 ±0.25 米、Z 方向采样 ±0.30 米，同时随机化姿态和速度。回合长 8 秒。成功要求回合正常完成，且最后 2 秒的三维距离误差始终不超过 10 厘米。学习曲线使用同一奖励权重计算 PPO 和 PID 的验证回报。
 
 ```bash
 # 训练
@@ -74,19 +85,39 @@ python -m scripts.run --task hover --stage train --source "$out/bc" \
 python -m scripts.run --task hover --stage evaluate --output "$out/basic_bc_ppo"
 ```
 
-### 轨迹跟踪基线
+### 轨迹跟踪与奖励消融
 
-从随机权重训练 PPO。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
+**跟踪达标**要求无人机正常飞满 8 秒，且后 6 秒的平均三维距离误差不超过 10 厘米。前 2 秒留给无人机从随机初态追上轨迹。之后以 30 Hz 采样，逐步计算实际位置与同一时刻参考位置的欧氏距离，再对第 61 至 240 步取平均，记为 `after_2s_cm`。
+
+圆形、8 字各测试 100 个回合。两项比率均以相应轨迹的全部测试回合为分母，合并统计时分母为 200。
+
+| 指标 | 计入分子的回合 |
+|---|---|
+| 完成率 `completion_pct` | 飞满 240 步且全程未触发失败条件 |
+| 跟踪达标率 `tracking_success_pct` | 完成回合且 `after_2s_cm ≤ 10` |
+
+全程 IAE 包含起始 2 秒。提前终止时，按最后位置补足剩余时段计算 IAE，该回合记为未完成、未达标。训练选模先比较验证集的失败次数，次数相同时选平均 IAE 较低的检查点。
+
+位置误差是任务目标，速度误差衡量参考轨迹的跟随节奏，姿态和角速度误差约束机体与参考姿态的偏离。每步奖励为 `1 - 10‖位置误差‖² - λv‖速度误差‖² - λa(2‖姿态误差‖² + 0.05‖角速度误差‖²) - 10×失败标志`。四组从随机权重训练，保持种子、训练预算、验证频率和 PPO 参数一致。
+
+| 组别 | `--velocity-scale` | `--attitude-scale` |
+|---|---|---|
+| `position`（基线） | 0 | 0 |
+| `velocity` | 1 | 0 |
+| `attitude` | 0 | 1 |
+| `full` | 1 | 1 |
 
 ```bash
-# 训练
-python -m scripts.run --task tracking --stage train \
-  --lr 3e-4 --log-std-init -1.5 --steps 1048576 \
-  --velocity-scale 0 --attitude-scale 0 --output "$out/advanced_ppo"
-
-# 评估
-python -m scripts.run --task tracking --stage evaluate --output "$out/advanced_ppo"
+for row in 'position 0 0' 'velocity 1 0' 'attitude 0 1' 'full 1 1'; do
+  read -r variant velocity attitude <<< "$row"
+  python -m scripts.run --task tracking --stage all \
+    --velocity-scale "$velocity" --attitude-scale "$attitude" \
+    --output "$out/tracking_ablation/$variant" || break
+done
+python -m scripts.ablation --task tracking --output "$out/tracking_ablation"
 ```
+
+`episodes.csv` 用 `tracking_success` 标记每个回合是否达标（1 或 0）。每组的 `summary.csv` 和跨组的 `ablation_summary.csv` 分别列出圆形（`circle`）、8 字（`eight`）和合并结果（`both`）。`scores.png` 并列展示各策略在两条轨迹上的 IAE、完成率与达标率。
 
 ### 轨迹跟踪微调
 
@@ -102,19 +133,30 @@ python -m scripts.run --task tracking --stage train --source "$out/bc" \
 python -m scripts.run --task tracking --stage evaluate --output "$out/advanced_bc_ppo"
 ```
 
-### 抗扰悬停
+### 抗扰悬停与域随机化消融
 
-挑战任务从悬停微调实验中各个种子的 `best_model.zip` 继续训练。`--wind-n` 设置水平基础风力上限（N），`--mass-fraction` 设置相对质量偏差上限。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
+各组从悬停微调实验中相同种子的 `best_model.zip` 继续训练。`clean` 组用无扰动环境继续训练同样步数，作为衡量域随机化收益的基线。已有评估还包含 PID 和未经继续训练的源模型，可在各组 `summary.csv` 中查看。
+
+| 训练组 | `--wind-n`（N） | `--mass-fraction` |
+|---|---|---|
+| `clean`（基线） | 0 | 0 |
+| `wind` | 0.012 | 0 |
+| `mass` | 0 | 0.10 |
+| `joint` | 0.012 | 0.10 |
 
 ```bash
-# 训练
-python -m scripts.run --task challenge --stage train --source "$out/basic_bc_ppo" \
-  --lr 1e-5 --steps 262144 --wind-n 0.012 --mass-fraction 0.10 \
-  --velocity-scale 0 --attitude-scale 0 --output "$out/challenge_ppo_finetune"
-
-# 评估
-python -m scripts.run --task challenge --stage evaluate --output "$out/challenge_ppo_finetune"
+for row in 'clean 0 0' 'wind 0.012 0' 'mass 0 0.10' 'joint 0.012 0.10'; do
+  read -r variant wind mass <<< "$row"
+  python -m scripts.run --task challenge --stage all --source "$out/basic_bc_ppo" \
+    --wind-n "$wind" --mass-fraction "$mass" --velocity-scale 0 --attitude-scale 0 \
+    --output "$out/challenge_ablation/$variant" || break
+done
+python -m scripts.ablation --task challenge --output "$out/challenge_ablation"
 ```
+
+所有训练组使用相同的四种验证场景。批量测试另加 `stress`，各训练组的测试范围固定为 0.012 N 和 10%，压力测试采用更强的扰动。训练参数 `--wind-n` 和 `--mass-fraction` 只改变训练环境。
+
+两个消融命令均生成 `ablation_by_seed.csv` 和 `ablation_summary.csv`。`_delta` 等于实验组指标减去同一训练种子的基线指标，`_sd` 是跨训练种子的样本标准差。误差的差值以各指标原单位计，完成率或成功率的差值以百分点计。
 
 ## 单种子评估
 
@@ -135,11 +177,11 @@ python -m gym_pybullet_drones.course.basic.evaluate --run "$out/basic_ppo/seed_$
 python -m gym_pybullet_drones.course.basic.evaluate --run "$out/basic_bc_ppo/seed_${seed}"
 
 # 轨迹跟踪基线与微调
-python -m gym_pybullet_drones.course.advanced.evaluate --run "$out/advanced_ppo/seed_${seed}"
+python -m gym_pybullet_drones.course.advanced.evaluate --run "$out/tracking_ablation/position/seed_${seed}"
 python -m gym_pybullet_drones.course.advanced.evaluate --run "$out/advanced_bc_ppo/seed_${seed}"
 
 # 抗扰悬停
-python -m gym_pybullet_drones.course.challenge.evaluate --run "$out/challenge_ppo_finetune/seed_${seed}" --scenario joint
+python -m gym_pybullet_drones.course.challenge.evaluate --run "$out/challenge_ablation/joint/seed_${seed}" --scenario joint
 ```
 
 </details>
@@ -155,7 +197,7 @@ python -m gym_pybullet_drones.course.challenge.evaluate --run "$out/challenge_pp
 | 任务 | 指标 | 批量评估的主要输出 |
 |---|---|---|
 | [悬停](gym_pybullet_drones/course/basic/evaluate.py) | 成功率、最后 2 秒的三轴平均绝对误差（XYZ MAE）和高度 MAE | `comparison.json`、`learning_curves.png` |
-| [跟踪](gym_pybullet_drones/course/advanced/evaluate.py) | 圆形和 8 字轨迹的完成率、全程三维位置误差积分（IAE，m·s） | `summary.csv`、`paths.png` |
+| [跟踪](gym_pybullet_drones/course/advanced/evaluate.py) | 圆形和 8 字轨迹的完成率、跟踪达标率、全程 IAE（m·s） | `summary.csv`、`scores.png`、`paths.png` |
 | [挑战](gym_pybullet_drones/course/challenge/evaluate.py) | 无扰动、风扰、质量变化、联合扰动和压力测试下的稳态误差与成功率 | `summary.csv`、`overview.png` |
 
 <a id="parameters"></a>
@@ -180,7 +222,7 @@ python -m gym_pybullet_drones.course.challenge.evaluate --run "$out/challenge_pp
 
 ## 训练记录
 
-运行 `tensorboard --logdir results` 查看训练曲线。
+PPO 将验证指标写入 `validation.csv`，批量评估可生成对应的学习曲线。需要记录 TensorBoard 事件时，可用 `python -m pip install tensorboard` 安装，然后用 `tensorboard --logdir results` 查看。
 
 ## 代码来源
 

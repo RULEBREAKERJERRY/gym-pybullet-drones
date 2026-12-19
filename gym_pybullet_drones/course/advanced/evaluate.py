@@ -8,6 +8,7 @@ from stable_baselines3 import PPO
 
 from ..common import PATHS, TEST, evaluate_cli, evaluation_parser, write_rows
 from .env import CourseTracking, TrackingPID
+from .metrics import mean_after_2s_cm, tracking_success
 
 
 def rank(metrics):
@@ -45,6 +46,8 @@ def evaluate(policy, env, seeds, output=None):
                     break
             ref = env.tables[path][(env.start + np.arange(env.horizon + 1)) % env.horizon, :3]
             dist = np.linalg.norm(xyz[1:] - ref[1:], axis=1)
+            after_2s_cm = mean_after_2s_cm(dist, env.CTRL_FREQ)
+            passed = tracking_success(failed, i, after_2s_cm, horizon=env.horizon)
             rows.append(
                 {
                     "path": path,
@@ -55,8 +58,9 @@ def evaluate(policy, env, seeds, output=None):
                     "reason": env.failure_reason() or "",
                     "iae_ms": dist.sum() * env.CTRL_TIMESTEP,
                     "mean_cm": 100 * dist.mean(),
-                    "after_2s_cm": 100 * dist[2 * env.CTRL_FREQ :].mean(),
+                    "after_2s_cm": after_2s_cm,
                     "rms_cm": 100 * np.sqrt(np.mean(dist**2)),
+                    "tracking_success": int(passed),
                 }
             )
             if output:
@@ -64,12 +68,15 @@ def evaluate(policy, env, seeds, output=None):
     if output:
         write_rows(output / "episodes.csv", rows)
         np.savez_compressed(output / "trajectories.npz", xyz_ref=np.stack(traces))
-    metrics = {
-        "failures": sum(r["failed"] for r in rows),
-        "iae_ms": np.mean([r["iae_ms"] for r in rows]),
-    }
-    for p in PATHS:
-        metrics[p] = np.mean([r["iae_ms"] for r in rows if r["path"] == p])
+    metrics = {"failures": sum(r["failed"] for r in rows)}
+    for path in (*PATHS, "both"):
+        block = rows if path == "both" else [r for r in rows if r["path"] == path]
+        prefix = "" if path == "both" else f"{path}_"
+        # Keep the original path keys for IAE in validation logs and checkpoints.
+        metrics["iae_ms" if path == "both" else path] = np.mean([r["iae_ms"] for r in block])
+        completed = sum(not r["failed"] and r["steps"] == env.horizon for r in block)
+        metrics[prefix + "completion_pct"] = 100 * completed / len(block)
+        metrics[prefix + "tracking_success_pct"] = 100 * sum(r["tracking_success"] for r in block) / len(block)
     return metrics
 
 

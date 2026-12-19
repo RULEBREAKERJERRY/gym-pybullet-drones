@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import FuncFormatter
 
+from gym_pybullet_drones.course.advanced.metrics import TRACKING_TOLERANCE_CM
 from gym_pybullet_drones.course.common import (
     PATHS,
     SEEDS,
@@ -69,21 +70,32 @@ def plot_paths(root, traces, labels):
 
 def plot_scores(root, results, history, labels):
     groups = list(labels)
+    rates = (("completion_pct", "完成率", 1.30), ("tracking_success_pct", "达标率", 1.54))
     fig, axes = panels(
-        "全回合跟踪误差积分",
-        "数值越低越好。空心圆为单个训练种子，菱形为均值。PID 是确定性控制器，每条轨迹只运行一组。",
+        "轨迹跟踪误差、完成率与达标率",
+        "全程误差积分（IAE）越低越好。空心圆表示单个训练种子，菱形和百分比表示均值。PID 单独评估。",
     )
-    fig.subplots_adjust(left=0.105, right=0.925, wspace=0.27, top=0.66, bottom=0.17)
+    fig.subplots_adjust(left=0.105, right=0.833, wspace=0.88, top=0.66, bottom=0.17)
     for ax, p, title in zip(axes, PATHS, ["圆形", "8 字"]):
-        ax.set(title=title + "（m·s）", yticks=range(len(groups)), yticklabels=[labels[g] for g in groups],
+        ax.set(title=title + "  ·  IAE（m·s）", yticks=range(len(groups)), yticklabels=[labels[g] for g in groups],
                ylim=(len(groups) - 0.45, -0.55))
         ax.grid(axis="x")
+        for _, heading, x in rates:
+            ax.annotate(heading, (x, 1), xycoords="axes fraction", xytext=(0, 13),
+                        textcoords="offset points", ha="right")
         for i, group in enumerate(groups):
-            values = [float(r["iae_ms"]) for r in results if r["group"] == group and r["path"] == p]
+            rows = [r for r in results if r["group"] == group and r["path"] == p]
+            values = [float(r["iae_ms"]) for r in rows]
             color = COLORS[group]
+            for key, _, x in rates:
+                # Older by_seed.csv files only record completion rates.
+                rate = "—"
+                if all(row.get(key) not in (None, "") for row in rows):
+                    rate = f"{np.mean([float(row[key]) for row in rows]):.1f}%"
+                ax.text(x, i, rate, transform=ax.get_yaxis_transform(), ha="right", va="center", color=color)
             if len(values) > 1:
                 ax.plot([min(values), max(values)], [i, i], color=color, alpha=0.55)
-                ax.scatter(values, [i] * 3, facecolor="white", edgecolors=color, s=47, zorder=3)
+                ax.scatter(values, [i] * len(values), facecolor="white", edgecolors=color, s=47, zorder=3)
             ax.scatter(np.mean(values), i, marker="D", s=37, c=color, zorder=4)
             ax.annotate(
                 f"{np.mean(values):.4f}",
@@ -93,11 +105,13 @@ def plot_scores(root, results, history, labels):
                 va="center",
                 color=color,
             )
-        ax.margins(x=0.18)
+        # Leave space for the IAE annotation before the two percentage columns.
+        ax.margins(x=0.35)
+        ax.set_xlim(left=max(0, ax.get_xlim()[0]))
     save(
         fig,
         root / "scores",
-        "每个模型每条轨迹使用相同的 100 个测试初值。",
+        f"每条轨迹使用相同的 100 个初值。达标要求正常飞满 8 秒，且后 6 秒的平均三维距离误差不超过 {TRACKING_TOLERANCE_CM:g} cm。",
     )
     fig, axes = panels(
         "验证集上的误差与提前终止", "两条轨迹等权，每个验证点共 3 个训练种子 × 2 条轨迹 × 10 个初值。"

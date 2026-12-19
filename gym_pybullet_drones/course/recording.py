@@ -15,6 +15,7 @@ import torch
 from matplotlib import font_manager
 from PIL import Image, ImageDraw, ImageFont
 
+from .advanced.metrics import TRACKING_TOLERANCE_CM, mean_after_2s_cm, tracking_success
 from .basic.env import PIDPolicy
 from .common import TEST, read_rows
 
@@ -334,8 +335,10 @@ def replay(clip, fps, emit):
         # Use the same post-step samples as the tracking integral.
         clip.xyz_mae_m = float(np.abs(err[1:]).mean())
         clip.height_mae_m = float(np.abs(err[1:, 2]).mean())
-        score = np.linalg.norm(err[1:], axis=1).sum() / env.CTRL_FREQ
-        passed = failed_at is None
+        distance = np.linalg.norm(err[1:], axis=1)
+        score = distance.sum() / env.CTRL_FREQ
+        after_2s_cm = mean_after_2s_cm(distance, env.CTRL_FREQ)
+        passed = tracking_success(failed_at is not None, failed_at or horizon, after_2s_cm, horizon=horizon)
     else:
         tail = err[-2*env.CTRL_FREQ:]
         score = np.abs(tail).mean()
@@ -351,10 +354,10 @@ def summary(title, clips, scores):
     tracking = bool(clips[0].path)
     challenge = bool(clips[0].scenario)
     groups = {}
-    for clip, (score, _) in zip(clips, scores, strict=True):
+    for clip, (score, passed) in zip(clips, scores, strict=True):
         xyz_mae = clip.xyz_mae_m if tracking else score
         extra = clip.peak_distance_m if challenge else score
-        groups.setdefault((clip.scenario, clip.episode), []).append((xyz_mae, clip.height_mae_m, clip.label, extra))
+        groups.setdefault((clip.scenario, clip.episode), []).append((xyz_mae, clip.height_mae_m, clip.label, extra, passed))
     img = Image.new("RGB", SIZE, INK)
     draw = ImageDraw.Draw(img)
     text(draw, 48, 36, title, 20, MINT)
@@ -384,7 +387,7 @@ def summary(title, clips, scores):
             text(draw, 1194, top, "IAE", 20, MUTED, "rm")
         elif challenge:
             text(draw, 1194, top, tr("距离峰值", "Peak distance"), 20, MUTED, "rm")
-        for rank, (xyz, height, label, extra) in enumerate(sorted(rows), 1):
+        for rank, (xyz, height, label, extra, passed) in enumerate(sorted(rows), 1):
             y = top + 57 + (rank-1)*62
             color = colors[rank-1]
             winner = rank == 1
@@ -392,6 +395,9 @@ def summary(title, clips, scores):
                                    fill="#373729" if winner else PANEL, outline=color if winner else None, width=2)
             draw.rounded_rectangle((71, y-19, 120, y+19), 8, fill=color)
             text(draw, 96, y, str(rank), 24, INK, "mm")
+            if tracking:
+                status = tr("达标", "Pass") if passed else tr("未达标", "Miss")
+                text(draw, 165, y, status, 21, MINT if passed else GOLD)
             size = 28 if winner else 23
             text(draw, method_x, y, label, size, color)
             text(draw, xyz_x, y, f"{1000*xyz:.3f}", size, color if winner else WHITE, "rm")
@@ -402,6 +408,9 @@ def summary(title, clips, scores):
     if challenge:
         note = tr("各场景按 XYZ MAE 从小到大排名。末 2 秒的距离峰值上限为 100 mm。",
                   "Ranked by XYZ MAE per scenario. Peak distance in the last 2 s must stay within 100 mm.")
+    if tracking:
+        note = tr(f"按 XYZ MAE 排名。达标要求飞满 8 秒，后 6 秒平均三维距离误差 ≤ {TRACKING_TOLERANCE_CM:g} cm。",
+                  f"Ranked by XYZ MAE. Pass requires 8 s of flight and mean 3D error ≤ {TRACKING_TOLERANCE_CM:g} cm over the last 6 s.")
     text(draw, 50, 678, note, 19, MUTED)
     return img
 

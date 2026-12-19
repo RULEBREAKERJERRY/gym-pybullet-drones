@@ -16,7 +16,7 @@ from gym_pybullet_drones.course.basic.evaluate import evaluate
 from gym_pybullet_drones.course.basic.video import best_ppo
 from gym_pybullet_drones.course.challenge import video as challenge
 from gym_pybullet_drones.course.challenge.env import RobustHover
-from gym_pybullet_drones.course.common import write_rows
+from gym_pybullet_drones.course.common import read_rows, write_rows
 from gym_pybullet_drones.course.recording import Clip, replay
 
 
@@ -185,6 +185,28 @@ def test_challenge_ranks_each_disturbance_separately(monkeypatch):
         assert labels.count("125.000") == 6
         assert not {"达标", "未达标", "Pass", "Miss"}.intersection(labels)
     assert next(pages, None) is None
+
+def test_completed_tracking_can_miss_the_reference(tmp_path, monkeypatch):
+    with closing(CourseTracking()) as env:
+        policy = TrackingPID(env)
+        control = policy.controller.computeControlFromState
+
+        def fly_above_eight(*args, target_pos, **kwargs):
+            if env.path == "eight":
+                target_pos = target_pos + [0, 0, 0.2]
+            return control(*args, target_pos=target_pos, **kwargs)
+
+        monkeypatch.setattr(policy.controller, "computeControlFromState", fly_above_eight)
+        metrics = tracking.evaluate(policy, env, [2000], tmp_path)
+        assert metrics["circle_completion_pct"] == metrics["eight_completion_pct"] == 100
+        assert metrics["circle_tracking_success_pct"] == 100
+        assert metrics["eight_tracking_success_pct"] == 0
+        assert metrics["tracking_success_pct"] == 50
+        rows = read_rows(tmp_path / "episodes.csv")
+        assert [row["tracking_success"] for row in rows] == ["1", "0"]
+        clip = Clip(env, policy, "offset", 2000, path="eight", scores=tmp_path / "episodes.csv")
+        _, passed = replay(clip, 15, lambda *_: None)
+        assert not passed
 
 
 def test_early_termination_holds_position():

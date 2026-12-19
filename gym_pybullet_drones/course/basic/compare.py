@@ -11,6 +11,21 @@ HOVER_METRICS = ("steady_xyz_mae_m", "steady_z_mae_m", "success_rate", "failure_
 
 
 def compare_hover(output, seeds):
+    configs = {
+        seed: json.loads((output / f"seed_{seed}" / "config.json").read_text())
+        for seed in seeds
+    }
+    reward_options = {
+        key: configs[seeds[0]].get(key, 1.0)
+        for key in ("velocity_scale", "attitude_scale")
+    }
+    if any(
+        cfg.get(key, 1.0) != value
+        for cfg in configs.values()
+        for key, value in reward_options.items()
+    ):
+        raise ValueError("Hover learning curves require the same reward weights for all training seeds")
+
     validations = {
         seed: json.loads((output / f"seed_{seed}" / "best_validation.json").read_text())
         for seed in seeds
@@ -22,8 +37,7 @@ def compare_hover(output, seeds):
     for seed in seeds:
         run = output / f"seed_{seed}"
         ppo[seed] = load_and_eval(run / "best_model.zip", run / "evaluation")
-        config = json.loads((run / "config.json").read_text())
-        if config.get("source_model"):
+        if configs[seed].get("source_model"):
             initialized[seed] = load_and_eval(
                 run / "initial_model.zip",
                 run / "imitation_evaluation",
@@ -47,7 +61,7 @@ def compare_hover(output, seeds):
     }
     (output / "comparison.json").write_text(json.dumps(result, indent=2) + "\n")
 
-    env = CourseHover()
+    env = CourseHover(**reward_options)
     try:
         pid_validation = summarize(evaluate(PIDPolicy(env), env, VALIDATION_SEEDS))
     finally:

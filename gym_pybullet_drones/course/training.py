@@ -6,6 +6,7 @@ import json
 import platform
 import time
 from importlib.metadata import version
+from importlib.util import find_spec
 
 import numpy as np
 import torch
@@ -169,7 +170,7 @@ def train(args, params, env_class, measure, rank, initialize=None, *, resume=Non
     vec = make_vec_env(env_class, n_envs=WORKERS, seed=args.seed, env_kwargs={**options, **(env_options or {})})
     try:
         check_env(env)
-        logs = str(output / "tensorboard")
+        logs = str(output / "tensorboard") if find_spec("tensorboard") else None
         source = None
         if resume is not None:
             model = resume(args, vec, logs, config)

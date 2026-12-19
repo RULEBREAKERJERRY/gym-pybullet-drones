@@ -19,6 +19,7 @@ from ..common import (
     write_rows,
 )
 from .evaluate import rank
+from .metrics import TRACKING_HZ, TRACKING_STEPS, mean_after_2s_cm, tracking_success
 
 
 def timestep(path):
@@ -57,21 +58,34 @@ def compare_tracking(root):
                 history.extend(dict(group=group, seed=seed, **r) for r in val)
             rows = read_rows(run / "episodes.csv")
             assert [(r["path"], int(r["episode_seed"])) for r in rows] == keys
-            episodes.extend(dict(group=group, seed=seed, **r) for r in rows)
-            data = np.load(run / "trajectories.npz")["xyz_ref"]
-            assert data.shape == (200, 241, 6) and np.isfinite(data).all()
+            with np.load(run / "trajectories.npz") as traces:
+                data = traces["xyz_ref"]
+            assert data.shape == (len(keys), TRACKING_STEPS + 1, 6) and np.isfinite(data).all()
             if group == "PID":
                 pid = data
             else:
                 np.testing.assert_array_equal(data[:, 0], pid[:, 0])
                 np.testing.assert_array_equal(data[:, :, 3:], pid[:, :, 3:])
             err = np.linalg.norm(data[:, 1:, :3] - data[:, 1:, 3:], axis=2)
-            iae = err.sum(axis=1) / 30
+            iae = err.sum(axis=1) / TRACKING_HZ
             np.testing.assert_allclose(iae, [float(r["iae_ms"]) for r in rows], atol=1e-10)
+            after_2s_cm = mean_after_2s_cm(err)
             failed = np.array([int(r["failed"]) for r in rows], dtype=bool)
-            for path, idx in zip((*PATHS, "both"), [slice(100), slice(100, 200), slice(None)]):
+            steps = np.array([int(r["steps"]) for r in rows])
+            completed = ~failed & (steps == TRACKING_STEPS)
+            passed = np.array([
+                tracking_success(failure, count, distance)
+                for failure, count, distance in zip(failed, steps, after_2s_cm)
+            ])
+            # Older episode files predate the pass flag. Recompute it from the saved flight.
+            for row, success in zip(rows, passed):
+                if "tracking_success" in row and int(row["tracking_success"]) != success:
+                    raise ValueError(f"Tracking result disagrees with saved trajectory in {run}")
+                episodes.append({"group": group, "seed": seed, **row, "tracking_success": int(success)})
+            for path in (*PATHS, "both"):
+                idx = slice(None) if path == "both" else np.array([r["path"] == path for r in rows])
                 values = iae[idx]
-                ok = ~failed[idx]
+                ok = completed[idx]
                 results.append(
                     {
                         "group": group,
@@ -81,10 +95,11 @@ def compare_tracking(root):
                         "iae_ms": values.mean(),
                         "median_ms": np.median(values),
                         "mean_cm": 100 * err[idx].mean(),
-                        "completion_pct": 100 * ok.mean(),
-                        "failures": int((~ok).sum()),
+                        "completion_pct": 100 * ok.sum() / len(values),
+                        "tracking_success_pct": 100 * passed[idx].sum() / len(values),
+                        "failures": int(failed[idx].sum()),
                         "completed_iae_ms": values[ok].mean() if ok.any() else np.nan,
-                        "completed_after_2s_cm": 100 * err[idx][ok, 60:].mean() if ok.any() else np.nan,
+                        "completed_after_2s_cm": after_2s_cm[idx][ok].mean() if ok.any() else np.nan,
                     }
                 )
     summary = []
