@@ -43,7 +43,9 @@ out=results
 - `--jobs` 控制最大并发数。默认并行训练种子 11、23、37。设为 `--jobs 1` 时依次训练。
 - PPO 用固定的 10 个验证初态选择各训练种子的最佳检查点。最终评估使用另外 100 个初态，每个策略在每条轨迹或每种扰动场景下使用相同的测试初态。
 
-### 行为克隆（BC）
+### 实验 1 · 单机悬停
+
+#### 行为克隆（BC）
 
 用 PID 的悬停示范训练一次。
 
@@ -55,7 +57,7 @@ python -m scripts.run --task hover --stage train --bc --output "$out/bc"
 python -m scripts.run --task hover --stage evaluate --output "$out/bc"
 ```
 
-### 悬停基线
+#### 悬停基线
 
 从随机权重训练 PPO。奖励函数惩罚位置误差与姿态/角速度，关闭速度惩罚，保留存活奖励和失败惩罚。
 
@@ -71,7 +73,7 @@ python -m scripts.run --task hover --stage train \
 python -m scripts.run --task hover --stage evaluate --output "$out/basic_ppo"
 ```
 
-### 悬停微调
+#### 悬停微调
 
 从 BC 继续训练 PPO。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
 
@@ -85,7 +87,9 @@ python -m scripts.run --task hover --stage train --source "$out/bc" \
 python -m scripts.run --task hover --stage evaluate --output "$out/basic_bc_ppo"
 ```
 
-### 轨迹跟踪与奖励消融
+### 实验 2 · 轨迹跟踪
+
+#### 奖励消融
 
 **跟踪达标**要求无人机正常飞满 8 秒，且后 6 秒的平均三维距离误差不超过 10 厘米。前 2 秒留给无人机从随机初态追上轨迹。之后以 30 Hz 采样，逐步计算实际位置与同一时刻参考位置的欧氏距离，再对第 61 至 240 步取平均，记为 `after_2s_cm`。
 
@@ -119,7 +123,7 @@ python -m scripts.ablation --task tracking --output "$out/tracking_ablation"
 
 `episodes.csv` 用 `tracking_success` 标记每个回合是否达标（1 或 0）。每组的 `summary.csv` 和跨组的 `ablation_summary.csv` 分别列出圆形（`circle`）、8 字（`eight`）和合并结果（`both`）。`scores.png` 并列展示各策略在两条轨迹上的 IAE、完成率与达标率。
 
-### 轨迹跟踪微调
+#### 轨迹跟踪微调
 
 先准备悬停 BC 的三个种子模型（见上文 `$out/bc`）。下方命令只惩罚位置误差，保留存活奖励和失败惩罚。跟踪微调默认用 `optimized`，可通过 `--tracking-profile original` 复现原版。
 
@@ -154,7 +158,7 @@ python -m scripts.ablation --task tracking_ppo --output "$out/tracking_ppo"
 
 汇总要求两组使用相同来源、预算和奖励参数，并使用各自默认探索噪声。`ablation_by_seed.csv` 记录所选步数，`ablation_summary.csv` 的 `step_zero_models` 统计选中初始模型的种子数。`_delta` 为各方法减去迁移 BC 的配对差值，IAE 为负表示误差降低，达标率为正表示提高（百分点）。该实验比较整套改动，无法分离每项改动的贡献。
 
-### 抗扰悬停与域随机化消融
+### 实验 3 · 抗扰悬停与域随机化消融
 
 各组从悬停微调实验中相同种子的 `best_model.zip` 继续训练。`clean` 组用无扰动环境继续训练同样步数，作为衡量域随机化收益的基线。已有评估还包含 PID 和未经继续训练的源模型，可在各组 `summary.csv` 中查看。
 
@@ -177,30 +181,25 @@ python -m scripts.ablation --task challenge --output "$out/challenge_ablation"
 
 所有训练组使用相同的四种验证场景。批量测试另加 `stress`，各训练组的测试范围固定为 0.012 N 和 10%，压力测试采用更强的扰动。训练参数 `--wind-n` 和 `--mass-fraction` 只改变训练环境。
 
-两个消融命令均生成 `ablation_by_seed.csv` 和 `ablation_summary.csv`。`_delta` 等于实验组指标减去同一训练种子的基线指标，`_sd` 是跨训练种子的样本标准差。误差的差值以各指标原单位计，完成率或成功率的差值以百分点计。
+三种消融任务（`tracking`、`tracking_ppo`、`challenge`）均通过 `scripts.ablation` 生成 `ablation_by_seed.csv` 和 `ablation_summary.csv`。`_delta` 等于实验组指标减去同一训练种子的基线指标，`_sd` 是跨训练种子的样本标准差。误差的差值以各指标原单位计，完成率或成功率的差值以百分点计。
 
 ### 实验 4 · 积分观测增强 PPO
 
-新增 `--integral-obs`，将原始 12 维观测与三个位置误差积分特征拼接。每回合清零，前 1.5 秒不累积，之后每步使用当前误差更新 `J = clip(J + dt * (p - target), -0.30, 0.30)`，追加 `J / 0.30`。积分特征无量纲。原始位置、奖励、动作和物理参数保持不变。策略网络和价值网络首层的新增列及对应 Adam 动量从零开始，其他参数沿用同种子的悬停检查点。实验 5 的固定积分补偿保持独立。
+启用 `--integral-obs`，将原始 12 维观测与三个位置误差积分特征拼接。每回合清零，前 1.5 秒不累积，之后每步使用当前误差更新 `J = clip(J + dt * (p - target), -0.30, 0.30)`，追加 `J / 0.30`。积分特征无量纲。原始位置、奖励、动作和物理参数保持不变。策略网络和价值网络首层的新增列及对应 Adam 动量从零开始，其他参数沿用同种子的悬停检查点。实验 5 的固定积分补偿保持独立。
 
-已有 `results/challenge_ablation/joint` 和其 `integral/` 结果时，只补跑以下流程。新输出目录必须尚未创建。训练和评测均可将 `--jobs 3` 调低以节省内存。
+完成实验 3 的 `joint` 组后，使用该组保存的悬停源模型训练。若已有积分观测模型和评估结果，可跳过此步。五组对比还需要实验 5 的固定积分补偿结果，汇总命令放在实验 5 之后。
 
 ```bash
 python -m pip install "tensorboard>=2.16,<3"
-base=results/challenge_ablation/joint
-exp4=results/challenge_history
 python -m scripts.run --task challenge --stage all --jobs 3 \
-  --source "$base/source" --output "$exp4" --integral-obs \
+  --source "$out/challenge_ablation/joint/source" --output "$out/challenge_history" --integral-obs \
   --wind-n 0.012 --mass-fraction 0.10 --velocity-scale 0 --attitude-scale 0 \
-  --steps 262144 --eval-every 16384 --lr 1e-5 &&
-python -m scripts.challenge_history --output "$exp4" --baseline "$base"
+  --steps 262144 --eval-every 16384 --lr 1e-5
 ```
 
-训练种子为 11、23、37。在另一终端运行 `tensorboard --logdir results/challenge_history` 可查看曲线。每个种子的进度写入 `seed_*.log`。训练完成后如需单独重跑评测，使用 `python -m scripts.run --task challenge --stage evaluate --output results/challenge_history`，再运行上述五组汇总命令。
+每个种子的进度写入 `$out/challenge_history/seed_*.log`。内存不足时可调低 `--jobs`。如需单独重跑评估，使用 `python -m scripts.run --task challenge --stage evaluate --output "$out/challenge_history"`。
 
-`five_methods.csv` 汇总 PID、悬停源 PPO、联合随机化 PPO、积分观测 PPO 和固定积分补偿五组。各场景使用同一批 100 个初态，报告稳态 XYZ 误差（cm）、成功率和越界率（%），`_sd` 表示跨训练种子样本标准差。主要比较联合随机化 PPO 与积分观测 PPO，分别查看 joint、stress，并检查 clean 是否退化。悬停源 PPO 沿用 BC 初始化。若尚无固定补偿数据，先按下一节对原 12 维联合随机化模型执行 `scripts.challenge_integral`。
-
-可选录像命令为 `python -m gym_pybullet_drones.course.challenge.video --output results/challenge_history --fps 15`。不要附加实验 5 的 `--integral`。
+可选录像命令为 `python -m gym_pybullet_drones.course.challenge.video --output "$out/challenge_history" --fps 15`。不要附加实验 5 的 `--integral`。
 
 ### 实验 5 · PPO 加位置积分补偿
 
@@ -208,10 +207,15 @@ python -m scripts.challenge_history --output "$exp4" --baseline "$base"
 
 ```bash
 python -m pip install "tensorboard>=2.16,<3"
-base=results/challenge_ablation
+base="$out/challenge_ablation"
 python -m scripts.challenge_check --output "$base/joint" &&
 python -m scripts.challenge_integral --output "$base/clean" &&
-python -m scripts.challenge_integral --output "$base/joint" --tensorboard &&
+python -m scripts.challenge_integral --output "$base/joint" --tensorboard
+```
+
+以下录像和曲线查看步骤可选。
+
+```bash
 python -m gym_pybullet_drones.course.challenge.video --integral --fps 15 \
   --output "$base/joint" --video-dir "$base/joint/integral"
 # 查看历史 PPO 训练和验证曲线
@@ -231,6 +235,27 @@ tensorboard --logdir "$base/joint/integral/tensorboard"
 | 联合随机化 + 积分 | 0.165 ± 0.004 | 0.506 ± 0.014 | 100 ± 0 |
 
 各学习方法报告 11、23、37 三个训练种子的均值 ± 样本标准差，每个场景每种子 100 回合。PID 只测一次。两组加积分后的差异很小，主要收益来自积分反馈。联合随机化加积分在额外压力复核中为 0.512 ± 0.013 cm，300 回合全部达标。结论限于当前仿真扰动范围。
+
+### 实验 4 与实验 5 的五组对比
+
+完成实验 4 的评估和实验 5 的 `joint` 组积分补偿评估后，运行以下命令。汇总前会核对两组的源模型、训练参数和测试初态。
+
+```bash
+python -m scripts.challenge_history --output "$out/challenge_history" \
+  --baseline "$out/challenge_ablation/joint"
+```
+
+`$out/challenge_history/five_methods.csv` 记录五种场景的稳态 XYZ MAE、成功率和越界率。下表选取联合扰动和压力测试，统计口径与实验 5 相同。
+
+| 方法 | 联合 XYZ MAE（cm） | 压力 XYZ MAE（cm） | 压力达标率（%） |
+|---|---:|---:|---:|
+| PID | 0.968 | 1.837 | 100.00 |
+| 悬停源 PPO | 1.349 ± 0.051 | 4.162 ± 0.118 | 63.00 ± 5.00 |
+| 联合随机化 PPO | 1.353 ± 0.067 | 4.151 ± 0.140 | 63.00 ± 4.58 |
+| 联合随机化 PPO + 积分观测 | 1.313 ± 0.038 | 4.078 ± 0.107 | 66.67 ± 3.21 |
+| 联合随机化 PPO + 固定积分补偿 | 0.165 ± 0.004 | 0.506 ± 0.014 | 100.00 ± 0.00 |
+
+在这三个训练种子上，相比联合随机化 PPO，加入积分观测后，压力测试的平均误差降低约 0.073 cm，达标率提高 3.67 个百分点。固定积分补偿的改善幅度更大，压力测试中 300 个回合全部达标。
 
 ## 单种子评估
 
@@ -292,12 +317,13 @@ python -m gym_pybullet_drones.course.challenge.evaluate --run "$out/challenge_ab
 | `--source` | 从头训练 `None` |
 | `--wind-n` | `0.012` |
 | `--mass-fraction` | `0.10` |
+| `--integral-obs` | `false`，仅用于挑战任务训练 |
 | `--stage` | `all` |
 | `--jobs` | `3` |
 
 ## 训练记录
 
-PPO 将验证指标写入 `validation.csv`，批量评估可生成对应的学习曲线。需要记录 TensorBoard 事件时，可用 `python -m pip install tensorboard` 安装，然后用 `tensorboard --logdir results` 查看。
+PPO 将验证指标写入 `validation.csv`，批量评估可生成对应的学习曲线。如需自动记录 TensorBoard 事件，请在启动 PPO 训练前运行 `python -m pip install "tensorboard>=2.16,<3"`。在另一终端进入仓库根目录，设置相同的 `out` 路径后，运行 `tensorboard --logdir "$out"` 查看曲线。
 
 ## 代码来源
 
