@@ -14,7 +14,7 @@
 
 ## 安装与验证
 
-使用 Python 3.12 和 CPU 即可。代码位于 `jerry` 分支，若已在该分支的仓库根目录，跳过前两行。绘制中文图表需要系统字体，例如 Noto Sans CJK SC 或微软雅黑。
+使用 Python 3.12 和 CPU 即可。以下命令适用于 Linux、WSL 或 macOS 的 Bash。使用提交的源码包时，解压后进入含有 `pyproject.toml` 的目录，跳过前两行。绘制中文图表需要系统字体，例如 Noto Sans CJK SC 或微软雅黑。
 
 ```bash
 git clone --branch jerry https://github.com/RULEBREAKERJERRY/gym-pybullet-drones.git
@@ -22,16 +22,38 @@ cd gym-pybullet-drones
 conda create -n rl_drones python=3.12 -y
 conda activate rl_drones
 export PYTHONNOUSERSITE=1 MPLBACKEND=Agg
-python -m pip install -e .
+python -m pip install -e . "tensorboard>=2.16,<3"
 python -m pip check
 python -m pytest -q tests/test_course_*.py
 ```
 
+## 一键复现
+
+安装完成后，在仓库根目录执行以下命令。
+
+```bash
+python -m scripts.reproduce
+```
+
+[`scripts/reproduce.py`](scripts/reproduce.py) 先训练并评估悬停 BC，再运行悬停、轨迹跟踪和抗扰悬停共 13 组 PPO 实验，每组使用种子 11、23、37。脚本自动评测、绘图、汇总三项消融实验，并完成积分观测与固定积分反馈的五组对比。固定积分反馈复用已训练的模型。录像需另行运行。
+
+完整训练耗时较长。仅验证安装、训练、评测与绘图是否正常时，可运行 `python -m scripts.reproduce --quick`。该命令只训练悬停基线，每个种子 2,048 步，输出 `results/quick/basic_ppo/comparison.json` 和 `learning_curves.png`，短测成绩不用于报告。
+
+- `--dry-run` 只打印执行顺序和命令。默认同时运行 3 个工作进程，内存有限时可用 `--jobs 1`。
+- 完整模式默认写入 `results/reproduce/`。重复运行请用 `--output results/run2` 指定新目录。某步失败时脚本会停止，已完成的结果保留，可按下文分步继续。
+- 在另一终端运行 `tensorboard --logdir results/reproduce` 查看训练曲线。不同平台和依赖版本可能造成数值差异。
+
+| 任务 | 训练与评测 | 绘图 | 完整模式下的主要结果（相对输出目录） |
+|---|---|---|---|
+| 单机悬停 | [训练](gym_pybullet_drones/course/basic/train.py) · [评测](gym_pybullet_drones/course/basic/evaluate.py) | [绘图](scripts/basic/plot.py) | `basic_ppo/learning_curves.png`、`basic_bc_ppo/comparison.json` |
+| 轨迹跟踪 | [训练](gym_pybullet_drones/course/advanced/train.py) · [评测](gym_pybullet_drones/course/advanced/evaluate.py) | [绘图](scripts/advanced/plot.py) | `tracking_ablation/ablation_summary.csv`、`tracking_ppo/ablation_summary.csv` |
+| 抗扰悬停 | [训练](gym_pybullet_drones/course/challenge/train.py) · [评测](gym_pybullet_drones/course/challenge/evaluate.py) | [绘图](scripts/challenge/plot.py) | `challenge_ablation/ablation_summary.csv`、`challenge_history/five_methods.csv` |
+
 <a id="experiments"></a>
 
-## 复现训练与评估
+## 分步复现训练与评估
 
-从仓库根目录运行，先在当前终端设置输出路径。
+单独运行实验时，先在仓库根目录设置输出路径。若要复用一键复现的结果，请设置 `out=results/reproduce`，其中优化版跟踪微调目录为 `$out/tracking_ppo/optimized`。
 
 ```bash
 out=results

@@ -2,7 +2,7 @@
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.ticker import FuncFormatter
+from matplotlib.ticker import FuncFormatter, NullLocator
 
 from gym_pybullet_drones.course.advanced.metrics import TRACKING_TOLERANCE_CM
 from gym_pybullet_drones.course.common import (
@@ -60,6 +60,15 @@ def plot_paths(root, traces, labels, selection_note=""):
                 lw=1.8,
                 ls="--" if group == "BC" else "-",
             )
+    # Keep both error plots comparable, including runs with large tracking errors.
+    low = min(ax.get_ylim()[0] for ax in axes[1])
+    high = max(ax.get_ylim()[1] for ax in axes[1])
+    ticks = [factor * 10.0**power for power in range(int(np.floor(np.log10(low))), int(np.ceil(np.log10(high))) + 1)
+             for factor in (1, 2, 3, 5) if low <= factor * 10.0**power <= high * 1.05]
+    for bottom in axes[1]:
+        bottom.set_ylim(low, high * 1.05)
+        bottom.set_yticks(ticks)
+        bottom.yaxis.set_minor_locator(NullLocator())
         bottom.yaxis.set_major_formatter(FuncFormatter(lambda y, _: f"{y:g}"))
     save(
         fig,
