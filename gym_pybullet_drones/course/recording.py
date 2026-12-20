@@ -312,7 +312,7 @@ def replay(clip, fps, emit):
     env, policy = clip.env, clip.policy
     horizon = env.CTRL_FREQ * env.EPISODE_LEN_SEC
     obs, _ = env.reset(seed=clip.episode, options={"path": clip.path} if clip.path else None)
-    if isinstance(policy, PIDPolicy):
+    if hasattr(policy, "reset"):
         policy.reset()
     if clip.path:
         ref = env.tables[clip.path][(env.start + np.arange(horizon+1)) % horizon, :3]

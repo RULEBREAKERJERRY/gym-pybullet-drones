@@ -12,6 +12,7 @@ from ..basic.env import PIDPolicy
 from ..basic.evaluate import evaluate, summarize
 from ..common import MASS_SPAN, SEEDS, TEST, WIND_N, evaluate_cli, evaluation_parser, write_rows
 from .env import SCENARIOS, RobustHover
+from .integral import IntegralPolicy
 
 
 def training_domain(root):
@@ -65,10 +66,10 @@ class TraceHover(RobustHover):
         return (obs, *rest)
 
 
-def test_case(args):
+def test_case(args, *, integral_output=None):
     folder, (method, seed, stage, scenario) = args
     torch.set_num_threads(1)
-    output = folder/f"test_{stage}"
+    output = (integral_output or folder)/f"test_{stage}"
     output.mkdir(parents=True, exist_ok=True)
     env = TraceHover(scenario)
     try:
@@ -80,6 +81,8 @@ def test_case(args):
             expected = json.loads((folder / metadata).read_text())["steps"]
             if expected != policy.num_timesteps or seed != policy.seed:
                 raise ValueError(folder)
+            if integral_output is not None:
+                policy = IntegralPolicy(policy, env.CTRL_FREQ)
         rows, traces, initial = [], [], []
         for episode_seed in TEST:
             row, = evaluate(policy, env, [episode_seed])

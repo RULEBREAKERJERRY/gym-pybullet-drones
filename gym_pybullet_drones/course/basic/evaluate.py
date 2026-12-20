@@ -28,7 +28,7 @@ def evaluate(policy, env, seeds):
     rows = []
     for seed in seeds:
         obs, _ = env.reset(seed=seed)
-        if isinstance(policy, PIDPolicy):
+        if hasattr(policy, "reset"):
             policy.reset()
         errors, returns = [], []
         for _ in range(horizon):

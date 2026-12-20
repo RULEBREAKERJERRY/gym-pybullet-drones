@@ -80,3 +80,28 @@ def test_real_dynamics_at_hover_rpm(domain):
         np.testing.assert_allclose(env.ang_v[0], np.zeros(3), atol=1e-8)
     finally:
         env.close()
+
+
+def test_integral_policy_delay_clipping_and_reset():
+    from gym_pybullet_drones.course.challenge.integral import IntegralPolicy
+
+    class Echo:
+        def predict(self, obs, deterministic):
+            return obs, deterministic
+
+    policy = IntegralPolicy(Echo(), 30)
+    obs = np.arange(12, dtype=np.float32)
+    obs[:3] = [-.5, 0, .5]
+    original = obs.copy()
+    for _ in range(45):
+        np.testing.assert_array_equal(policy.predict(obs)[0], original)
+    corrected, deterministic = policy.predict(obs)
+    assert deterministic
+    np.testing.assert_allclose(corrected[:3], [-.51, 0, .51])
+    np.testing.assert_array_equal(corrected[3:], original[3:])
+    for _ in range(50):
+        corrected, _ = policy.predict(obs)
+    np.testing.assert_allclose(corrected[:3], [-.68, 0, .68])
+    np.testing.assert_array_equal(obs, original)
+    policy.reset()
+    np.testing.assert_array_equal(policy.predict(obs)[0], original)

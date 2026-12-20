@@ -179,6 +179,36 @@ python -m scripts.ablation --task challenge --output "$out/challenge_ablation"
 
 两个消融命令均生成 `ablation_by_seed.csv` 和 `ablation_summary.csv`。`_delta` 等于实验组指标减去同一训练种子的基线指标，`_sd` 是跨训练种子的样本标准差。误差的差值以各指标原单位计，完成率或成功率的差值以百分点计。
 
+### 挑战优化 · PPO 加位置积分补偿
+
+在完成上面的 `clean` 和 `joint` 批量评测后，运行以下命令。录像需要 PATH 中有支持 libx264 的 FFmpeg。省略 `--tensorboard` 可跳过训练日志转换。
+
+```bash
+python -m pip install "tensorboard>=2.16,<3"
+base=results/challenge_ablation
+python -m scripts.challenge_check --output "$base/joint" &&
+python -m scripts.challenge_integral --output "$base/clean" &&
+python -m scripts.challenge_integral --output "$base/joint" --tensorboard &&
+python -m gym_pybullet_drones.course.challenge.video --integral --fps 15 \
+  --output "$base/joint" --video-dir "$base/joint/integral"
+# 查看历史 PPO 训练和验证曲线
+tensorboard --logdir "$base/joint/integral/tensorboard"
+```
+
+[积分策略](gym_pybullet_drones/course/challenge/integral.py)冻结已选 PPO 权重，每回合清零，前 1.5 秒保持原控制。之后每个控制步按各轴更新 `I = clip(I + 0.6 * dt * (p - target), -0.18, 0.18)`，仅将策略输入的前三维换成 `p - target + I`。奖励、误差统计和达标判据均使用真实轨迹。增益由种子 11 在 10 个联合扰动验证初态上的五档试验选定。独立复核沿用报告中的 7000、8000、9000、10000、11000 起始的各 20 个初态。
+
+每组的 `integral/` 保存逐回合轨迹、`by_seed.csv`、`summary.csv`、`training.png` 和 `overview.png`。联合组另有 `gain_validation.csv` 和 `fresh_stress.csv`。TensorBoard 从原始 `updates.csv`、`validation.csv` 转换，积分补偿没有新增训练步。
+
+| 方法 | 联合 XYZ MAE（cm） | 压力 XYZ MAE（cm） | 压力达标率（%） |
+|---|---:|---:|---:|
+| PID | 0.968 | 1.837 | 100 |
+| 无扰动续训 | 1.358 ± 0.063 | 4.164 ± 0.137 | 62.67 ± 4.51 |
+| 联合随机化 | 1.353 ± 0.067 | 4.151 ± 0.140 | 63.00 ± 4.58 |
+| 无扰动续训 + 积分 | 0.165 ± 0.003 | 0.504 ± 0.012 | 100 ± 0 |
+| 联合随机化 + 积分 | 0.165 ± 0.004 | 0.506 ± 0.014 | 100 ± 0 |
+
+各学习方法报告 11、23、37 三个训练种子的均值 ± 样本标准差，每个场景每种子 100 回合。PID 只测一次。两组加积分后的差异很小，主要收益来自积分反馈。联合随机化加积分在额外压力复核中为 0.512 ± 0.013 cm，300 回合全部达标。结论限于当前仿真扰动范围。
+
 ## 单种子评估
 
 从已有实验中选择一个训练种子的模型进行评估。下例使用种子 11，也可将 `seed` 改为 `23` 或 `37`。每个场景使用相同的 100 个测试回合。抗扰悬停的 `--scenario` 可选 `clean`、`wind`、`mass`、`joint`（默认）和 `stress`。
