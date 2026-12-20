@@ -20,7 +20,7 @@ def render(args):
         "clean": tr("无扰动续训", "Clean fine-tuning"),
         "wind": tr("风扰随机化", "Wind randomization"),
         "mass": tr("质量随机化", "Mass randomization"),
-        "joint": tr("联合随机化", "Joint randomization"),
+        "joint": tr("联合随机化 PPO", "Joint PPO"),
     }
     pid_test = policy_folder(root, domain, "pid", 0) / "test_best"
     methods = [(domain, labels[domain])]
