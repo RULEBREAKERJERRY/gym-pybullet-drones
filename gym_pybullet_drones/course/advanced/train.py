@@ -16,6 +16,16 @@ def initialize(model, source, env, args, output):
         key = f"mlp_extractor.{name}.0.weight"
         state[key] = torch.nn.functional.pad(state[key], (0, 3))
     model.policy.load_state_dict(state)
+    optimized = args.tracking_profile == "optimized"
+    initial_value = None
+    if optimized:
+        # Approximate the discounted return of a stable flight earning one per step.
+        initial_value = 1 / (1 - model.gamma)
+        with torch.no_grad():
+            model.policy.value_net.weight.zero_()
+            model.policy.value_net.bias.fill_(initial_value)
+    return dict(tracking_profile=args.tracking_profile, include_initial=optimized,
+                initial_critic_value=initial_value)
 
 
 def parse_args(argv=None):

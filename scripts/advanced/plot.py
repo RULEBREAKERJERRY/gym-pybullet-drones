@@ -18,7 +18,7 @@ from scripts.plotting import GRAY, INK, panels, save, style
 COLORS = {"PID": "#AF5218", "BC_raw": "#506883", "BC": "#697785", "ppo": "#1661B1"}
 
 
-def plot_paths(root, traces, labels):
+def plot_paths(root, traces, labels, selection_note=""):
     groups = [g for g in labels if g != "BC_raw"]
     fig, axes = plt.subplots(2, 2, figsize=(12, 8.25), gridspec_kw={"height_ratios": [1.65, 1]})
     fig.subplots_adjust(left=0.085, right=0.965, top=0.806, bottom=0.135, wspace=0.22, hspace=0.29)
@@ -64,11 +64,12 @@ def plot_paths(root, traces, labels):
     save(
         fig,
         root / "paths",
-        "上图采用测试初值 2000、训练种子 11，虚线为参考轨迹。下图汇总全部初值与训练种子，包含提前终止回合。",
+        "上图为初值 2000、种子 11，虚线为参考轨迹。下图汇总所有回合，含提前终止。"
+        + selection_note,
     )
 
 
-def plot_scores(root, results, history, labels):
+def plot_scores(root, results, history, labels, selection_note=""):
     groups = list(labels)
     rates = (("completion_pct", "完成率", 1.30), ("tracking_success_pct", "达标率", 1.54))
     fig, axes = panels(
@@ -111,7 +112,8 @@ def plot_scores(root, results, history, labels):
     save(
         fig,
         root / "scores",
-        f"每条轨迹使用相同的 100 个初值。达标要求正常飞满 8 秒，且后 6 秒的平均三维距离误差不超过 {TRACKING_TOLERANCE_CM:g} cm。",
+        f"每条轨迹共用 100 个初值。达标要求飞满 8 秒且后 6 秒平均三维误差 ≤ {TRACKING_TOLERANCE_CM:g} cm。"
+        + selection_note,
     )
     fig, axes = panels(
         "验证集上的误差与提前终止", "两条轨迹等权，每个验证点共 3 个训练种子 × 2 条轨迹 × 10 个初值。"
@@ -125,10 +127,10 @@ def plot_scores(root, results, history, labels):
         steps = sorted({int(row["steps"]) for row in history})
         values = np.array([[float(r[key]) for r in history if int(r["steps"]) == t] for t in steps])
         curve = values.mean(axis=1) if key == "iae_ms" else values.sum(axis=1)
-        ax.plot(steps, curve, "-o", lw=1.8, ms=4, color=COLORS["ppo"], label=labels["ppo"])
+        ax.plot(steps, curve, "-o", lw=1.8, ms=4, color=COLORS["ppo"], label="BC + PPO" if "BC" in labels else "PPO")
     axes[0].legend(frameon=False, fontsize=9)
     start = "迁移后的悬停 BC 策略" if "BC" in labels else "随机初始化的策略"
-    save(fig, root / "learning", f"第 0 步为{start}。")
+    save(fig, root / "learning", f"第 0 步为{start}。" + selection_note)
 
 
 def main():
@@ -136,6 +138,13 @@ def main():
     groups = tracking_groups(root)
     names = {"PID": "PID", "BC_raw": "原始 BC", "BC": "迁移 BC", "ppo": "BC + PPO" if "BC" in groups else "PPO"}
     labels = {group: names[group] for group in groups}
+    results = read_rows(root / "by_seed.csv")
+    selection_note = ""
+    if "BC" in groups:
+        retained = sorted({int(r["seed"]) for r in results if r["group"] == "ppo" and r.get("step") == "0"})
+        if retained:
+            labels["ppo"] = "验证最优"
+            selection_note = f"种子 {'、'.join(map(str, retained))} 选中第 0 步的迁移 BC。"
     traces = {}
     for group in groups:
         if group == "BC_raw":
@@ -145,8 +154,8 @@ def main():
             with np.load(run / "trajectories.npz") as data:
                 traces[group, seed] = data["xyz_ref"]
     style()
-    plot_paths(root, traces, labels)
-    plot_scores(root, read_rows(root / "by_seed.csv"), read_rows(root / "validation.csv"), labels)
+    plot_paths(root, traces, labels, selection_note)
+    plot_scores(root, results, read_rows(root / "validation.csv"), labels, selection_note)
 
 
 if __name__ == "__main__":

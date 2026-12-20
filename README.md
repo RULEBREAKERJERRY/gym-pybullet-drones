@@ -121,17 +121,38 @@ python -m scripts.ablation --task tracking --output "$out/tracking_ablation"
 
 ### 轨迹跟踪微调
 
-从 BC 继续训练 PPO。奖励函数只惩罚位置误差，保留存活奖励和失败惩罚。
+先准备悬停 BC 的三个种子模型（见上文 `$out/bc`）。下方命令只惩罚位置误差，保留存活奖励和失败惩罚。跟踪微调默认用 `optimized`，可通过 `--tracking-profile original` 复现原版。
+
+| 参数 | 原版 original | 优化版 optimized |
+|---|---|---|
+| 动作初始 log 标准差 | -3.5 | -4.6 |
+| 价值网络输出层 | 沿用 BC 随机初值 | 权重置零，偏置为 1/(1−γ) ≈ 100 |
+| 验证选模范围 | 仅 PPO 更新后 | 包含第 0 步迁移 BC |
+
+两版都将新增的三个输入权重置零，初始确定性动作保持一致。降低探索噪声可以减小微调初期的动作扰动。价值初值按每步奖励约 1 的折扣回报估算。验证失败次数和 IAE 均相同时保留更早的模型。若 `best_validation.json` 中 `steps=0`，选中的仍是迁移 BC，不能将其成绩归为 PPO 提升。
 
 ```bash
 # 训练
 python -m scripts.run --task tracking --stage train --source "$out/bc" \
-  --lr 1e-5 --log-std-init -3.5 --steps 262144 \
+  --lr 1e-5 --tracking-profile optimized --steps 262144 \
   --velocity-scale 0 --attitude-scale 0 --output "$out/advanced_bc_ppo"
 
 # 评估
 python -m scripts.run --task tracking --stage evaluate --output "$out/advanced_bc_ppo"
 ```
+
+如需三组对照，使用下面的命令即可，无需再单独训练上面的优化版。纯迁移 BC 复用原版第 0 步的确定性评估。
+
+```bash
+for profile in original optimized; do
+  python -m scripts.run --task tracking --stage all --source "$out/bc" \
+    --tracking-profile "$profile" --lr 1e-5 --steps 262144 \
+    --velocity-scale 0 --attitude-scale 0 --output "$out/tracking_ppo/$profile" || break
+done
+python -m scripts.ablation --task tracking_ppo --output "$out/tracking_ppo"
+```
+
+汇总要求两组使用相同来源、预算和奖励参数，并使用各自默认探索噪声。`ablation_by_seed.csv` 记录所选步数，`ablation_summary.csv` 的 `step_zero_models` 统计选中初始模型的种子数。`_delta` 为各方法减去迁移 BC 的配对差值，IAE 为负表示误差降低，达标率为正表示提高（百分点）。该实验比较整套改动，无法分离每项改动的贡献。
 
 ### 抗扰悬停与域随机化消融
 
@@ -207,7 +228,8 @@ python -m gym_pybullet_drones.course.challenge.evaluate --run "$out/challenge_ab
 | 可选参数 | 默认值 |
 |---|---|
 | `--lr` | 从头训练 `3e-4`，微调和挑战 `1e-5` |
-| `--log-std-init` | 从头训练 `-1.5`，微调 `-3.5`，挑战继承模型 |
+| `--tracking-profile` | 仅跟踪微调，默认 `optimized`，可选 `original` |
+| `--log-std-init` | 从头训练 `-1.5`，悬停和原版跟踪微调 `-3.5`，优化版跟踪微调 `-4.6`，挑战继承模型 |
 | `--steps` | 悬停基线 `524288`，跟踪基线 `1048576`，微调和挑战 `262144` |
 | `--eval-every` | 从头训练 `32768`，微调和挑战 `16384` |
 | `--velocity-scale` | `1` |

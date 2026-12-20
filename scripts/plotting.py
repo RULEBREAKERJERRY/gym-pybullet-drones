@@ -1,5 +1,7 @@
 """Shared CSV loading and plot styles for the course analysis scripts."""
 
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 
@@ -22,6 +24,14 @@ def style():
         ),
         "sans-serif",
     )
+    # WSL can read the host fonts even when fontconfig has not indexed them.
+    windows_font = Path("/mnt/c/Windows/Fonts/msyh.ttc")
+    if cjk == "sans-serif" and windows_font.is_file():
+        font_manager.fontManager.addfont(windows_font)
+        bold = windows_font.with_name("msyhbd.ttc")
+        if bold.is_file():
+            font_manager.fontManager.addfont(bold)
+        cjk = font_manager.FontProperties(fname=windows_font).get_name()
     plt.rcParams.update(
         {
             "font.family": ["DejaVu Sans", cjk],

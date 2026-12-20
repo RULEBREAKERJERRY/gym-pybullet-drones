@@ -19,8 +19,32 @@ TRACKING_WEIGHTS = {
 }
 
 
+def validate_transfer(variant, config):
+    """Check each preset, then compare everything except the intended changes."""
+    optimized = variant == "optimized"
+    if not config.get("source_sha256") or config.get("bc"):
+        raise ValueError("Expected tracking transfer with a source_sha256")
+    policy = config["policy_kwargs"].copy()
+    noise = policy.pop("log_std_init")
+    value = config.get("initial_critic_value")
+    if (config.get("tracking_profile", "original") != variant
+            or config.get("include_initial", False) != optimized
+            or noise != (-4.6 if optimized else -3.5)
+            or (optimized and (value is None or not math.isclose(value, 1 / (1 - config["gamma"]))))
+            or (not optimized and value is not None)):
+        raise ValueError(f"Expected the default {variant} tracking profile for seed {config['seed']}")
+    return dict(config, policy_kwargs=policy)
+
+
 def validate_configs(task, configs):
-    if task == "tracking":
+    ignored = {"source_model", "platform"}
+    if task == "tracking_ppo":
+        configs = {key: validate_transfer(key[0], cfg) for key, cfg in configs.items()}
+        control = "original"
+        ignored.update(("tracking_profile", "include_initial", "initial_critic_value"))
+        task = "tracking"
+        factors = None
+    elif task == "tracking":
         factors = ("velocity_scale", "attitude_scale")
         expected = TRACKING_WEIGHTS
         control = "position"
@@ -33,7 +57,8 @@ def validate_configs(task, configs):
         expected = {"clean": (0, 0), "wind": (wind, 0), "mass": (0, mass), "joint": (wind, mass)}
         control = "clean"
 
-    ignored = {*factors, "source_model", "platform"}
+    if factors:
+        ignored.update(factors)
     if task == "challenge":
         ignored.add("domain")
 
@@ -43,7 +68,7 @@ def validate_configs(task, configs):
             raise ValueError(f"Unexpected task or seed in {label}/config.json")
         if task == "challenge" and config["domain"] != variant:
             raise ValueError(f"Unexpected training domain in {label}/config.json")
-        if tuple(config[key] for key in factors) != expected[variant]:
+        if factors and tuple(config[key] for key in factors) != expected[variant]:
             raise ValueError(f"Expected {dict(zip(factors, expected[variant]))} in {label}/config.json")
 
         reference = configs[control, seed]
@@ -83,28 +108,33 @@ def include_tracking_success(output, results):
 
 
 def summarize_ablation(task, output):
-    if task == "tracking":
-        variants, case_key, cases = TRACKING_WEIGHTS, "path", (*PATHS, "both")
+    transfer = task == "tracking_ppo"
+    if task == "tracking" or transfer:
+        variants = ("original", "optimized") if transfer else TRACKING_WEIGHTS
+        case_key, cases = "path", (*PATHS, "both")
         method_key, metrics = "group", ("iae_ms", "completion_pct")
     else:
         variants, case_key, cases = DOMAINS, "scenario", (*DOMAINS, "stress")
         method_key, metrics = "method", ("xyz_cm", "success_pct")
-    control = next(iter(variants))
     configs = {
         (variant, seed): json.loads((output / variant / f"seed_{seed}" / "config.json").read_text())
         for variant in variants for seed in SEEDS
     }
     validate_configs(task, configs)
     results = {variant: read_rows(output / variant / "by_seed.csv") for variant in variants}
-    if task == "tracking" and include_tracking_success(output, results):
+    if transfer:
+        variants = ("BC", *variants)
+        results["BC"] = results["original"]
+    control = next(iter(variants))
+    if transfer or (task == "tracking" and include_tracking_success(output, results)):
         metrics += ("tracking_success_pct",)
 
     expected_cases = {(case, seed) for case in cases for seed in SEEDS}
     control_scores = {}
     by_seed, summary = [], []
     for variant in variants:
-        source = output / variant / "by_seed.csv"
-        method = "ppo" if task == "tracking" else variant
+        source = output / ("original" if variant == "BC" else variant) / "by_seed.csv"
+        method = variant if task == "challenge" or variant == "BC" else "ppo"
         values = {}
         for row in results[variant]:
             if row[method_key] != method or row.get("stage", "best") != "best":
@@ -113,6 +143,11 @@ def summarize_ablation(task, output):
             if key in values:
                 raise ValueError(f"Duplicate test result for {key} in {source}")
             values[key] = {metric: float(row[metric]) for metric in metrics}
+            if transfer:
+                step = int(row["step"])
+                if step < 0 or (variant == "BC" and step) or (variant == "original" and not step):
+                    raise ValueError(f"Unexpected {variant} step in {source}")
+                values[key]["step"] = step
         if values.keys() != expected_cases:
             raise ValueError(f"Expected all test scenarios and training seeds in {source}")
         if variant == control:
@@ -123,6 +158,8 @@ def summarize_ablation(task, output):
             for seed in SEEDS:
                 row = dict(variant=variant, seed=seed)
                 row[case_key] = case
+                if transfer:
+                    row["step"] = values[case, seed]["step"]
                 for metric in metrics:
                     value = values[case, seed][metric]
                     row[metric] = value
@@ -130,6 +167,8 @@ def summarize_ablation(task, output):
                 block.append(row)
             by_seed.extend(block)
             aggregate = {"variant": variant, case_key: case, "models": len(block)}
+            if transfer:
+                aggregate["step_zero_models"] = sum(row["step"] == 0 for row in block)
             for metric in (*metrics, *(f"{name}_delta" for name in metrics)):
                 observations = [row[metric] for row in block]
                 aggregate[metric] = mean(observations)
@@ -142,8 +181,8 @@ def summarize_ablation(task, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task", choices=("tracking", "challenge"), required=True)
-    parser.add_argument("--output", type=Path, required=True, help="directory containing the four evaluated runs")
+    parser.add_argument("--task", choices=("tracking", "tracking_ppo", "challenge"), required=True)
+    parser.add_argument("--output", type=Path, required=True, help="directory containing the evaluated runs")
     args = parser.parse_args()
     try:
         summarize_ablation(args.task, args.output)

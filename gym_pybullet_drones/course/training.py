@@ -81,12 +81,13 @@ def load_bc(source, seed):
 
 
 class Validation(BaseCallback):
-    """Minimize the task's lexicographic key, excluding the step-zero control."""
+    """Minimize the task's lexicographic key, optionally including step zero."""
 
-    def __init__(self, output, interval, measure, rank, diagnostics):
+    def __init__(self, output, interval, measure, rank, diagnostics, *, include_initial=False):
         super().__init__()
         self.output, self.interval = output, interval
         self.measure, self.rank = measure, rank
+        self.include_initial = include_initial
         self.best = None
         self.history = []
         self.updates = [] if diagnostics else None
@@ -124,7 +125,7 @@ class Validation(BaseCallback):
         key = self.rank(metrics)
         if not self.num_timesteps:
             self.model.save(self.output / "initial_model")
-        elif self.best is None or key < self.best:
+        if (self.num_timesteps or self.include_initial) and (self.best is None or key < self.best):
             self.best = key
             self.model.save(self.output / "best_model")
             (self.output / "best_validation.json").write_text(json.dumps(entry, indent=2) + "\n")
@@ -137,7 +138,8 @@ class Validation(BaseCallback):
 
 def fit(model, output, config, measure, rank, *, diagnostics=False):
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
-    callback = Validation(output, config["eval_every"], measure, rank, diagnostics)
+    callback = Validation(output, config["eval_every"], measure, rank, diagnostics,
+                          include_initial=config.get("include_initial", False))
     start = time.perf_counter()
     model.learn(config["steps"], callback=callback, log_interval=8)
     timing = {"seconds": time.perf_counter() - start, "completed_steps": model.num_timesteps}
@@ -181,7 +183,7 @@ def train(args, params, env_class, measure, rank, initialize=None, *, resume=Non
             model = PPO("MlpPolicy", vec, seed=args.seed, device="cpu", tensorboard_log=logs, **params)
         output.mkdir(parents=True, exist_ok=False)
         if initialize is not None:
-            initialize(model, source, env, args, output)
+            config.update(initialize(model, source, env, args, output) or {})
         if args.source and args.log_std_init is not None:
             with torch.no_grad():
                 model.policy.log_std.fill_(args.log_std_init)

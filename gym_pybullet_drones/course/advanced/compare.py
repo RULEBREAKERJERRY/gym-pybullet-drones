@@ -45,13 +45,15 @@ def compare_tracking(root):
                     source = root / "sources" / folder.name / "initial_model.zip"
                     assert cfg["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
                 current = (cfg["learning_rate"], cfg["policy_kwargs"]["log_std_init"], cfg["steps"],
-                           cfg["eval_every"], cfg["velocity_scale"], cfg["attitude_scale"])
+                           cfg["eval_every"], cfg["velocity_scale"], cfg["attitude_scale"],
+                           cfg.get("tracking_profile", "original"), cfg.get("include_initial", False),
+                           cfg.get("initial_critic_value"))
                 if settings is not None and settings != current:
                     raise ValueError(f"Inconsistent training settings in {folder}")
                 settings = current
                 val = read_rows(folder / "validation.csv")
                 assert [int(x["steps"]) for x in val] == validation_steps(cfg["steps"], cfg["eval_every"])
-                best = min(val[1:], key=rank)
+                best = min(val if cfg.get("include_initial") else val[1:], key=rank)
                 step = int(best["steps"])
                 assert timestep(folder / "best_model.zip") == step
                 assert timestep(folder / "final_model.zip") == cfg["steps"]
@@ -107,6 +109,7 @@ def compare_tracking(root):
         for path in (*PATHS, "both"):
             subset = [r for r in results if r["group"] == group and r["path"] == path]
             row = {"group": group, "path": path, "models": len(subset)}
+            row["step_zero_models"] = sum(r["step"] == 0 for r in subset) if group != "PID" else None
             for k in list(subset[0])[4:]:
                 v = [r[k] for r in subset]
                 row[k] = np.mean(v)

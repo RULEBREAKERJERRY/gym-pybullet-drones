@@ -76,6 +76,8 @@ def parse_args(argv=None):
 
 def training_flags(args):
     options = ["--action-layout", args.action_layout] if args.task == "hover" else []
+    if args.tracking_profile:
+        options.extend(["--tracking-profile", args.tracking_profile])
     if args.bc:
         options.append("--bc")
     for flag, value in (("--lr", args.learning_rate), ("--steps", args.steps),

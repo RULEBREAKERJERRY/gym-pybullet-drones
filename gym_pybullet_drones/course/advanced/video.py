@@ -28,6 +28,8 @@ def render(args):
             if bool(config.get("source_model")) != (label == "BC + PPO"):
                 raise ValueError("Use --output for the BC + PPO experiment and --ppo for pure PPO.")
             model = PPO.load(run / "best_model.zip", device="cpu")
+            if config.get("source_model") and model.num_timesteps == 0:
+                label = tr("迁移 BC（第 0 步）", "BC (step 0)")
             methods.append((label, model, tracking_test(directory, "ppo", args.seed)))
         clips = [
             Clip(env, policy, label, episode, path=path,

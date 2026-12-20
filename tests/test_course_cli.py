@@ -160,5 +160,17 @@ def test_source_defaults():
             assert (args.wind_n, args.mass_fraction) == (.012, .10)
             assert (args.velocity_scale, args.attitude_scale) == (1, 1)
         else:
-            assert args.log_std_init == -3.5
+            assert args.log_std_init == (-4.6 if task is tracking else -3.5)
             assert (args.velocity_scale, args.attitude_scale) == (1, 1)
+
+
+@pytest.mark.parametrize("profile, noise", [("original", -3.5), ("optimized", -4.6)])
+def test_transfer_profile_forwarded(profile, noise):
+    flags = ["--task", "tracking", "--output", "new", "--tracking-profile", profile]
+    with pytest.raises(SystemExit):
+        run.parse_args(flags)
+    batch = run.parse_args([*flags, "--source", "bc"])
+    args, params = tracking.parse_args(["--output", "new", "--seed", "11", "--source", "bc",
+                                        *map(str, run.training_flags(batch))])
+    assert args.tracking_profile == profile
+    assert params["policy_kwargs"]["log_std_init"] == noise

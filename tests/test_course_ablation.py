@@ -95,3 +95,33 @@ def test_ablation_rejects_unmatched_runs(tmp_path, task, variant, key, value):
         ablation.summarize_ablation(task, tmp_path)
 
     assert not (tmp_path / "ablation_summary.csv").exists()
+
+
+def test_tracking_ppo_uses_paired_bc_and_counts_retained_models(tmp_path):
+    for variant in ("original", "optimized"):
+        optimized = variant == "optimized"
+        rows = []
+        for seed in SEEDS:
+            folder = tmp_path / variant / f"seed_{seed}"
+            folder.mkdir(parents=True)
+            cfg = dict(seed=seed, task="tracking", steps=2048, source_sha256=str(seed), gamma=.99,
+                       policy_kwargs={"log_std_init": -4.6 if optimized else -3.5})
+            if optimized:
+                cfg.update(tracking_profile=variant, include_initial=True, initial_critic_value=100)
+            (folder / "config.json").write_text(json.dumps(cfg))
+            for path in ("circle", "eight", "both"):
+                common = dict(path=path, seed=seed, completion_pct=100, tracking_success_pct=99)
+                rows.append(dict(**common, group="BC", step=0, iae_ms=seed))
+                retained = optimized and seed == SEEDS[0]
+                rows.append(dict(**common, group="ppo", step=0 if retained else 2048,
+                                 iae_ms=seed if retained else seed - 3))
+        write_rows(tmp_path / variant / "by_seed.csv", rows)
+    ablation.summarize_ablation("tracking_ppo", tmp_path)
+    rows = [r for r in read_rows(tmp_path / "ablation_summary.csv") if r["path"] == "both"]
+    assert [r["variant"] for r in rows] == ["BC", "original", "optimized"]
+    assert [int(r["step_zero_models"]) for r in rows] == [3, 0, 1]
+    assert [float(r["iae_ms_delta"]) for r in rows] == [0, -3, -2]
+    for key, value in (("source_sha256", "mismatch"), ("steps", 4096)):
+        (folder / "config.json").write_text(json.dumps(dict(cfg, **{key: value})))
+        with pytest.raises(ValueError, match=key):
+            ablation.summarize_ablation("tracking_ppo", tmp_path)

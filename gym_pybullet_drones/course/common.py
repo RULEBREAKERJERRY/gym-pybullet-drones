@@ -33,6 +33,9 @@ def training_options(parser, *, task=None):
     parser.add_argument("--log-std-init", type=float, help="initial log standard deviation of actions")
     parser.add_argument("--velocity-scale", type=float, help="velocity cost multiplier")
     parser.add_argument("--attitude-scale", type=float, help="angle and angular rate cost multiplier")
+    if task in (None, "tracking"):
+        parser.add_argument("--tracking-profile", choices=("original", "optimized"),
+                            help="BC transfer settings for tracking (default: optimized)")
     if task in (None, "challenge"):
         parser.add_argument("--wind-n", type=float, help="maximum base wind force in N (0 disables)")
         parser.add_argument("--mass-fraction", type=float, help="relative mass deviation (0 disables)")
@@ -65,6 +68,12 @@ def validate_training(parser, args):
             parser.error("--wind-n must be finite and nonnegative, --mass-fraction must be in [0, 1)")
     elif getattr(args, "wind_n", None) is not None or getattr(args, "mass_fraction", None) is not None:
         parser.error("wind and mass options require --task challenge")
+    if args.task == "tracking" and args.source:
+        args.tracking_profile = args.tracking_profile or "optimized"
+        if args.log_std_init is None:
+            args.log_std_init = -4.6 if args.tracking_profile == "optimized" else -3.5
+    elif getattr(args, "tracking_profile", None):
+        parser.error("--tracking-profile requires --task tracking and --source")
     tracking_from_scratch = args.task == "tracking" and args.source is None
     if args.velocity_scale is None:
         args.velocity_scale = 1.0
