@@ -11,7 +11,7 @@ from stable_baselines3 import PPO
 from ..basic.env import PIDPolicy
 from ..basic.evaluate import evaluate, summarize
 from ..common import MASS_SPAN, SEEDS, TEST, WIND_N, evaluate_cli, evaluation_parser, write_rows
-from .env import SCENARIOS, RobustHover
+from .env import SCENARIOS, IntegralHover, RobustHover
 from .integral import IntegralPolicy
 
 
@@ -33,13 +33,18 @@ def policy_folder(root, domain, method, seed):
     return (root if method == domain else root / method) / f"seed_{seed}"
 
 
+def uses_history(policy):
+    return getattr(getattr(policy, "observation_space", None), "shape", None) == (15,)
+
+
 def load_and_eval(policy, output_dir=None, *, scenario="joint", wind_n=WIND_N, mass_fraction=MASS_SPAN):
-    env = RobustHover(scenario, wind_n=wind_n, mass_fraction=mass_fraction)
+    if isinstance(policy, (str, Path)) and policy != "pid":
+        policy = PPO.load(policy, device="cpu")
+    env_class = IntegralHover if uses_history(policy) else RobustHover
+    env = env_class(scenario, wind_n=wind_n, mass_fraction=mass_fraction)
     try:
         if policy == "pid":
             policy = PIDPolicy(env)
-        elif isinstance(policy, (str, Path)):
-            policy = PPO.load(policy, device="cpu")
         rows = evaluate(policy, env, TEST)
     finally:
         env.close()
@@ -56,7 +61,7 @@ class TraceHover(RobustHover):
     """Collect positions without changing the base hover evaluation or observations."""
     def reset(self, **kwargs):
         obs, info = super().reset(**kwargs)
-        self.initial = obs.copy()
+        self.initial = obs[:12].copy()
         self.positions = [obs[:3].copy()]
         return obs, info
 
@@ -66,17 +71,21 @@ class TraceHover(RobustHover):
         return (obs, *rest)
 
 
+class TraceIntegralHover(TraceHover, IntegralHover):
+    """Record the same 12 physical coordinates for paired initial-state checks."""
+
+
 def test_case(args, *, integral_output=None):
     folder, (method, seed, stage, scenario) = args
     torch.set_num_threads(1)
     output = (integral_output or folder)/f"test_{stage}"
     output.mkdir(parents=True, exist_ok=True)
-    env = TraceHover(scenario)
+    policy = None if method == "pid" else PPO.load(folder/f"{stage}_model.zip", device="cpu")
+    env = TraceIntegralHover(scenario) if uses_history(policy) else TraceHover(scenario)
     try:
         if method == "pid":
             policy = PIDPolicy(env)
         else:
-            policy = PPO.load(folder/f"{stage}_model.zip", device="cpu")
             metadata = "config.json" if stage == "final" else "best_validation.json"
             expected = json.loads((folder / metadata).read_text())["steps"]
             if expected != policy.num_timesteps or seed != policy.seed:

@@ -37,6 +37,7 @@ def training_options(parser, *, task=None):
         parser.add_argument("--tracking-profile", choices=("original", "optimized"),
                             help="BC transfer settings for tracking (default: optimized)")
     if task in (None, "challenge"):
+        parser.add_argument("--integral-obs", action="store_true", help="append three position integrals to PPO observations")
         parser.add_argument("--wind-n", type=float, help="maximum base wind force in N (0 disables)")
         parser.add_argument("--mass-fraction", type=float, help="relative mass deviation (0 disables)")
     parser.add_argument("--source", type=Path, required=task == "challenge",
@@ -57,6 +58,8 @@ def validate_training(parser, args):
         if value is not None and (value <= 0 or value % rollout):
             parser.error(f"--steps and --eval-every must be positive multiples of {rollout}")
     challenge = args.task == "challenge"
+    if getattr(args, "integral_obs", False) and not challenge:
+        parser.error("--integral-obs requires --task challenge")
     if challenge:
         if not args.source or args.bc:
             parser.error("challenge requires --source with trained hover checkpoints")

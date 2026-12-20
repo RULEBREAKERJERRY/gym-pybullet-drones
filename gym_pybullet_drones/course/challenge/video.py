@@ -7,9 +7,9 @@ from stable_baselines3 import PPO
 from ..basic.env import PIDPolicy
 from ..common import TEST
 from ..recording import Clip, render_movie, tr, video_parser
-from .env import RobustHover
+from .env import IntegralHover, RobustHover
 from .integral import IntegralPolicy
-from .evaluate import policy_folder, training_domain
+from .evaluate import policy_folder, training_domain, uses_history
 
 
 def render(args):
@@ -41,7 +41,11 @@ def render(args):
                 test = root / "integral" / f"seed_{args.seed}" / "test_best"
                 comparisons.append((IntegralPolicy(model, env.CTRL_FREQ), "PPO + I", test))
             for model, label, test in comparisons:
-                clips.append(Clip(env, model, label, args.episode_seed, scenario=title,
+                replay_env = env
+                if uses_history(model):
+                    replay_env = stack.enter_context(closing(IntegralHover(name)))
+                    label = tr("积分观测 PPO", "PPO + history")
+                clips.append(Clip(replay_env, model, label, args.episode_seed, scenario=title,
                                   scores=test / f"{name}.csv", trace=test / f"{name}.npz"))
         render_movie(args, "challenge_integral" if integral else "challenge", tr("抗扰悬停", "Robust hover"), clips)
 

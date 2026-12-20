@@ -105,3 +105,34 @@ def test_integral_policy_delay_clipping_and_reset():
     np.testing.assert_array_equal(obs, original)
     policy.reset()
     np.testing.assert_array_equal(policy.predict(obs)[0], original)
+
+
+def test_integral_observations_preserve_physics_and_reward():
+    from gym_pybullet_drones.course.challenge.env import IntegralHover
+    base, history = RobustHover("joint"), IntegralHover("joint")
+    try:
+        obs, _ = history.reset(seed=11)
+        assert history.observation_space.contains(obs)
+        np.testing.assert_array_equal(obs[:12], base.reset(seed=11)[0])
+        np.testing.assert_array_equal(obs[12:], 0)
+        for step in range(1, 47):
+            original = base.step(np.zeros(4))
+            augmented = history.step(np.zeros(4))
+            np.testing.assert_array_equal(augmented[0][:12], original[0])
+            assert augmented[1:] == original[1:]
+            if step < 45:
+                np.testing.assert_array_equal(augmented[0][12:], 0)
+            elif step == 45:
+                np.testing.assert_allclose(augmented[0][12:], original[0][:3] / 9, rtol=1e-6)
+        np.testing.assert_array_equal(history.reset(seed=23)[0][12:], 0)
+    finally:
+        base.close()
+        history.close()
+
+
+def test_integral_obs_cli():
+    from scripts.run import parse_args, training_flags
+    args = parse_args(["--task", "challenge", "--integral-obs", "--source", "source", "--output", "out"])
+    assert "--integral-obs" in training_flags(args)
+    with pytest.raises(SystemExit):
+        parse_args(["--task", "hover", "--integral-obs", "--output", "out"])

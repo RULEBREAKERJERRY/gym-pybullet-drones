@@ -13,6 +13,7 @@ import torch
 from ..basic.evaluate import rank
 from ..common import SEEDS, TEST, read_rows, validation_steps, write_rows
 from .env import SCENARIOS
+from .train import expand_inputs
 from .evaluate import cases, policy_folder, training_domain
 
 FIELDS = ("xyz_cm", "xy_cm", "z_cm", "success_pct", "failure_pct", "p95_cm", "mean_return")
@@ -41,6 +42,8 @@ def check_training(root, domain):
         steps[domain, seed, "final"] = budget
         initial = weights(run/"initial_model.zip")
         expected = original.copy()
+        if cfg.get("integral_obs"):
+            expand_inputs(expected)
         std = cfg.get("policy_kwargs", {}).get("log_std_init")
         if std is not None:
             expected["log_std"] = torch.full_like(expected["log_std"], std)

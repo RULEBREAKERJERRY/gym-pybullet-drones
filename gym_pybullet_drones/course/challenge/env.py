@@ -68,3 +68,26 @@ class RobustHover(CourseHover):
             p.applyExternalForce(body, -1, self.forces[self.tick], xyz, p.WORLD_FRAME,
                                  physicsClientId=self.CLIENT)
         self.tick += 1
+
+
+class IntegralHover(RobustHover):
+    """Append bounded error history once per control step, outside reward computation."""
+
+    def _observationSpace(self):
+        from gymnasium.spaces import Box
+        return Box(-np.inf, np.inf, shape=(15,), dtype=np.float32)
+
+    def reset(self, **kwargs):
+        obs, info = super().reset(**kwargs)
+        self.integral = np.zeros(3)
+        return self.augment(obs), info
+
+    def augment(self, obs):
+        # Match the 1.5 s delay of the fixed controller. Units before scaling: m*s.
+        if self.tick >= round(1.5 * self.PYB_FREQ):
+            self.integral = np.clip(self.integral + self.CTRL_TIMESTEP * obs[:3], -.30, .30)
+        return np.concatenate((obs, (self.integral / .30).astype(np.float32)))
+
+    def step(self, action):
+        obs, *rest = super().step(action)
+        return (self.augment(obs), *rest)

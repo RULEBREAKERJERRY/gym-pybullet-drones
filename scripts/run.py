@@ -86,6 +86,8 @@ def training_flags(args):
         if value is not None:
             options.extend([flag, value])
     if args.task == "challenge":
+        if args.integral_obs:
+            options.append("--integral-obs")
         options.extend(["--wind-n", args.wind_n, "--mass-fraction", args.mass_fraction])
     return options
 

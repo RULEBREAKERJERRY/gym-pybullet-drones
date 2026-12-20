@@ -1,5 +1,6 @@
 """Visualize matched domain-randomization experiments from audit CSVs."""
 import argparse
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -109,6 +110,8 @@ if __name__ == "__main__":
     style()
     methods = list(dict.fromkeys(row["method"] for row in read_rows(root/"summary.csv")))
     domain = methods[-1]
+    if json.loads((root / "seed_11" / "config.json").read_text()).get("integral_obs"):
+        NAMES[domain] = "积分观测 PPO"
     overview(root, methods)
     sensitivity(root, domain)
     training(root, [domain])

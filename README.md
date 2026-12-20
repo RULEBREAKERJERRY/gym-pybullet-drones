@@ -179,7 +179,30 @@ python -m scripts.ablation --task challenge --output "$out/challenge_ablation"
 
 两个消融命令均生成 `ablation_by_seed.csv` 和 `ablation_summary.csv`。`_delta` 等于实验组指标减去同一训练种子的基线指标，`_sd` 是跨训练种子的样本标准差。误差的差值以各指标原单位计，完成率或成功率的差值以百分点计。
 
-### 挑战优化 · PPO 加位置积分补偿
+### 实验 4 · 积分观测增强 PPO
+
+新增 `--integral-obs`，将原始 12 维观测与三个位置误差积分特征拼接。每回合清零，前 1.5 秒不累积，之后每步使用当前误差更新 `J = clip(J + dt * (p - target), -0.30, 0.30)`，追加 `J / 0.30`。积分特征无量纲。原始位置、奖励、动作和物理参数保持不变。策略网络和价值网络首层的新增列及对应 Adam 动量从零开始，其他参数沿用同种子的悬停检查点。实验 5 的固定积分补偿保持独立。
+
+已有 `results/challenge_ablation/joint` 和其 `integral/` 结果时，只补跑以下流程。新输出目录必须尚未创建。训练和评测均可将 `--jobs 3` 调低以节省内存。
+
+```bash
+python -m pip install "tensorboard>=2.16,<3"
+base=results/challenge_ablation/joint
+exp4=results/challenge_history
+python -m scripts.run --task challenge --stage all --jobs 3 \
+  --source "$base/source" --output "$exp4" --integral-obs \
+  --wind-n 0.012 --mass-fraction 0.10 --velocity-scale 0 --attitude-scale 0 \
+  --steps 262144 --eval-every 16384 --lr 1e-5 &&
+python -m scripts.challenge_history --output "$exp4" --baseline "$base"
+```
+
+训练种子为 11、23、37。在另一终端运行 `tensorboard --logdir results/challenge_history` 可查看曲线。每个种子的进度写入 `seed_*.log`。训练完成后如需单独重跑评测，使用 `python -m scripts.run --task challenge --stage evaluate --output results/challenge_history`，再运行上述五组汇总命令。
+
+`five_methods.csv` 汇总 PID、悬停源 PPO、联合随机化 PPO、积分观测 PPO 和固定积分补偿五组。各场景使用同一批 100 个初态，报告稳态 XYZ 误差（cm）、成功率和越界率（%），`_sd` 表示跨训练种子样本标准差。主要比较联合随机化 PPO 与积分观测 PPO，分别查看 joint、stress，并检查 clean 是否退化。悬停源 PPO 沿用 BC 初始化。若尚无固定补偿数据，先按下一节对原 12 维联合随机化模型执行 `scripts.challenge_integral`。
+
+可选录像命令为 `python -m gym_pybullet_drones.course.challenge.video --output results/challenge_history --fps 15`。不要附加实验 5 的 `--integral`。
+
+### 实验 5 · PPO 加位置积分补偿
 
 在完成上面的 `clean` 和 `joint` 批量评测后，运行以下命令。录像需要 PATH 中有支持 libx264 的 FFmpeg。省略 `--tensorboard` 可跳过训练日志转换。
 
